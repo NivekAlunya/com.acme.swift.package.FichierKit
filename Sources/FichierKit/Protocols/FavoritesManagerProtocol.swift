@@ -17,3 +17,16 @@ public protocol FavoritesManagerProtocol: Sendable {
     @discardableResult
     func toggleFavorite(id: String) -> Bool
 }
+
+extension FavoritesManagerProtocol {
+    /// Checks whether the specified media source item is currently marked as a favorite.
+    public func isFavorite(_ item: MediaSourceItem) -> Bool {
+        isFavorite(id: item.id)
+    }
+
+    /// Toggles the favorite status for a given media source item.
+    @discardableResult
+    public func toggleFavorite(_ item: MediaSourceItem) -> Bool {
+        toggleFavorite(id: item.id)
+    }
+}

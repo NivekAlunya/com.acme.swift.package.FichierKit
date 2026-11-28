@@ -137,6 +137,11 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         return .unwatched
     }
 
+    /// Returns whether the specified item identifier has been marked as completely watched.
+    public func isFinished(for id: String, fallbackKey: String? = nil) -> Bool {
+        status(for: id, fallbackKey: fallbackKey) == .finished
+    }
+
     /// Retrieves the saved resume offset for a video if playback was interrupted mid-stream.
     ///
     /// - Parameters:

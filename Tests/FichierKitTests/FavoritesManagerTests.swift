@@ -10,16 +10,16 @@ import Testing
 @Suite("FavoritesManager Tests")
 @MainActor
 struct FavoritesManagerTests {
-    private func makeCleanManager() -> (manager: FavoritesManager, defaults: UserDefaults) {
+    private func makeCleanManager() throws -> (manager: FavoritesManager, defaults: UserDefaults, suiteName: String) {
         let suiteName = "FavoritesManagerTests_\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let manager = FavoritesManager(userDefaults: defaults)
-        return (manager, defaults)
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        return (FavoritesManager(userDefaults: defaults), defaults, suiteName)
     }
 
     @Test("Verify toggleFavorite adds and removes item IDs and persists across instances")
-    func testToggleAndPersistence() {
-        let (manager, defaults) = makeCleanManager()
+    func testToggleAndPersistence() throws {
+        let (manager, defaults, suiteName) = try makeCleanManager()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let itemID = "video-123"
 
         #expect(!manager.isFavorite(id: itemID))
@@ -37,8 +37,9 @@ struct FavoritesManagerTests {
     }
 
     @Test("Verify MediaSourceItem convenience helpers")
-    func testMediaSourceItemHelpers() {
-        let (manager, _) = makeCleanManager()
+    func testMediaSourceItemHelpers() throws {
+        let (manager, defaults, suiteName) = try makeCleanManager()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let item = MediaSourceItem(
             id: "smb://server/share/movie.mp4",
             name: "movie.mp4",
