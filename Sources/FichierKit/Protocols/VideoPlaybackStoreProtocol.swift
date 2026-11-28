@@ -17,4 +17,7 @@ public protocol VideoPlaybackStoreProtocol: Sendable {
 
     /// Manually clears saved progress for a given media item.
     func clearPlaybackPosition(for itemID: String) async
+
+    /// Marks a media item as completely watched.
+    func markPlaybackFinished(for itemID: String, duration: Double) async
 }

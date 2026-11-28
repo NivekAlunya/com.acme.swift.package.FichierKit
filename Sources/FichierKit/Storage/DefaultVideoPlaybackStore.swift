@@ -48,6 +48,10 @@ public actor DefaultVideoPlaybackStore: VideoPlaybackStoreProtocol {
         saveDictionary(positions)
     }
 
+    public func markPlaybackFinished(for itemID: String, duration: Double) async {
+        await clearPlaybackPosition(for: itemID)
+    }
+
     private func loadDictionary() -> [String: Double] {
         userDefaults.dictionary(forKey: storageKey) as? [String: Double] ?? [:]
     }
