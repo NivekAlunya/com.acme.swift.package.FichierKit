@@ -14,7 +14,7 @@ import Wappn
 /// - **Persistence**: Stores identifiers as a serialized JSON `Set<String>` in `UserDefaults` for instant startup access.
 @Observable
 @MainActor
-public final class FavoritesManager {
+public final class FavoritesManager: FavoritesManagerProtocol {
     
     /// Global shared singleton instance.
     public static let shared = FavoritesManager()
@@ -24,10 +24,16 @@ public final class FavoritesManager {
     
     /// Key used for serializing favorites to `UserDefaults`.
     private let storageKey = "SMBUserFavoriteItemIDs_v1"
+
+    /// Backing `UserDefaults` suite used for persistence.
+    private let userDefaults: UserDefaults
     
-    /// Private initializer restoring previously persisted favorites from `UserDefaults`.
-    private init() {
-        if let data = UserDefaults.standard.data(forKey: storageKey) {
+    /// Initializes the store and restores previously persisted favorites from `UserDefaults`.
+    ///
+    /// - Parameter userDefaults: Target `UserDefaults` suite for persistence. Defaults to `.standard`.
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+        if let data = userDefaults.data(forKey: storageKey) {
             do {
                 self.favoriteIDs = try JSONDecoder().decode(Set<String>.self, from: data)
             } catch {
@@ -66,7 +72,7 @@ public final class FavoritesManager {
     private func save() {
         do {
             let encoded = try JSONEncoder().encode(favoriteIDs)
-            UserDefaults.standard.set(encoded, forKey: storageKey)
+            userDefaults.set(encoded, forKey: storageKey)
         } catch {
             loge("Failed to encode favorites: \(error.localizedDescription)")
         }

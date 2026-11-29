@@ -155,4 +155,33 @@ struct VideoPlaybackStoreTests {
         #expect(store2.status(for: "persist-1") == .inProgress(progress: 0.25))
         #expect(store2.position(for: "persist-1") == 50.0)
     }
+
+    @Test("Verify manual markFinished with zero duration persists across instances")
+    @MainActor
+    func testManualMarkFinishedWithoutDuration() async {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        let protocolStore: any VideoPlaybackStoreProtocol = ctx.store
+        await protocolStore.markPlaybackFinished(for: "manual-1", duration: 0)
+        #expect(ctx.store.status(for: "manual-1") == .finished)
+
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.status(for: "manual-1") == .finished)
+        #expect(reloaded.position(for: "manual-1") == nil)
+    }
+
+    @Test("Verify manual markFinished with zero duration preserves previously recorded duration")
+    @MainActor
+    func testManualMarkFinishedPreservesExistingDuration() async {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        ctx.store.savePosition(30.0, duration: 120.0, for: "preserve-dur")
+        await ctx.store.markPlaybackFinished(for: "preserve-dur", duration: 0)
+
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.status(for: "preserve-dur") == .finished)
+        #expect(reloaded.records["preserve-dur"]?.duration == 120.0)
+    }
 }

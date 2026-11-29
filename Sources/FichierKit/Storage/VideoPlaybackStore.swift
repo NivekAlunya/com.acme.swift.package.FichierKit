@@ -87,9 +87,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
                 rec.isFinished = true
             }
             if rec.isFinished {
-                if rec.duration >= 2.0 || rec.position >= 2.0 {
-                    return rec
-                }
+                return rec
             } else if rec.position >= 2.0 {
                 return rec
             }
@@ -137,6 +135,11 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
             return .inProgress(progress: record.progress)
         }
         return .unwatched
+    }
+
+    /// Returns whether the specified item identifier has been marked as completely watched.
+    public func isFinished(for id: String, fallbackKey: String? = nil) -> Bool {
+        status(for: id, fallbackKey: fallbackKey) == .finished
     }
 
     /// Retrieves the saved resume offset for a video if playback was interrupted mid-stream.
@@ -205,15 +208,15 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     public func markFinished(for id: String, fallbackKey: String? = nil, duration: Double = 0) {
         let existing = latestRecord(for: id, fallbackKey: fallbackKey)
         let dur = duration > 0 ? duration : (existing?.duration ?? 0)
-        guard dur >= 2.0 else { return }
-        let pos = max(dur, existing?.position ?? 0)
+        let pos = dur >= 2.0 ? max(dur, existing?.position ?? 0) : (existing?.position ?? 0)
+        let finalDuration = dur >= 2.0 ? max(dur, pos) : dur
 
         if let fallbackKey {
             records.removeValue(forKey: fallbackKey)
             liveRecords.removeValue(forKey: fallbackKey)
         }
         liveRecords.removeValue(forKey: id)
-        records[id] = VideoPlaybackRecord(position: pos, duration: max(dur, pos), isFinished: true)
+        records[id] = VideoPlaybackRecord(position: pos, duration: finalDuration, isFinished: true)
         flush()
     }
 
@@ -273,6 +276,11 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     /// Manually clears saved progress for a given media item identifier asynchronously.
     public func clearPlaybackPosition(for itemID: String) async {
         clearPosition(for: itemID)
+    }
+
+    /// Marks a media item as completely watched asynchronously.
+    public func markPlaybackFinished(for itemID: String, duration: Double) async {
+        markFinished(for: itemID, duration: duration)
     }
 
     // MARK: - Private Helpers

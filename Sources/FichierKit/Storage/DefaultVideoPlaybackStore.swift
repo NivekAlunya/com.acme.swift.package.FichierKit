@@ -48,6 +48,14 @@ public actor DefaultVideoPlaybackStore: VideoPlaybackStoreProtocol {
         saveDictionary(positions)
     }
 
+    /// Clears resume progress on completion.
+    ///
+    /// - Note: This deprecated store only persists `[String: Double]` timestamps and cannot represent
+    ///   a finished state without duration; use `VideoPlaybackStore` for full watched-state tracking.
+    public func markPlaybackFinished(for itemID: String, duration: Double) async {
+        await clearPlaybackPosition(for: itemID)
+    }
+
     private func loadDictionary() -> [String: Double] {
         userDefaults.dictionary(forKey: storageKey) as? [String: Double] ?? [:]
     }
