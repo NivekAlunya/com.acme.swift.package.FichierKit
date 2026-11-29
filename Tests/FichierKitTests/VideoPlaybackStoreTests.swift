@@ -170,4 +170,18 @@ struct VideoPlaybackStoreTests {
         #expect(reloaded.status(for: "manual-1") == .finished)
         #expect(reloaded.position(for: "manual-1") == nil)
     }
+
+    @Test("Verify manual markFinished with zero duration preserves previously recorded duration")
+    @MainActor
+    func testManualMarkFinishedPreservesExistingDuration() async {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        ctx.store.savePosition(30.0, duration: 120.0, for: "preserve-dur")
+        await ctx.store.markPlaybackFinished(for: "preserve-dur", duration: 0)
+
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.status(for: "preserve-dur") == .finished)
+        #expect(reloaded.records["preserve-dur"]?.duration == 120.0)
+    }
 }
