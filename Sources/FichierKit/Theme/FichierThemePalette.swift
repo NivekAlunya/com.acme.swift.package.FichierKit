@@ -96,7 +96,10 @@ public struct FichierThemePalette: Sendable, Equatable {
             light: (red: 0.431, green: 0.361, blue: 0.902),
             dark: (red: 0.663, green: 0.608, blue: 1.000)
         ),
-        onAccentDark: Color(red: 0.094, green: 0.078, blue: 0.180),
+        onAccentDark: adaptiveColor(
+            light: (red: 1.000, green: 1.000, blue: 1.000),
+            dark: (red: 0.094, green: 0.078, blue: 0.180)
+        ),
         carbon: Color(red: 0.122, green: 0.137, blue: 0.165),
         secondaryAccent: adaptiveColor(
             light: (red: 0.169, green: 0.659, blue: 0.510),
