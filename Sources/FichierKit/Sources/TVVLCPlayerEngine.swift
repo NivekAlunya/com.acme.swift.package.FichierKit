@@ -763,65 +763,15 @@ extension TVVLCPlayerEngine: VLCMediaPlayerDelegate {
 
             switch newState {
             case .playing:
-                self.didStartPlayback = true
-                self.didEmitPlaybackEnded = false
-                self.playbackState = .playing
-                // VLC resets rate, volume and mute when (re)starting playback, so re-apply the user's settings.
-                if self.playbackRate != 1.0 {
-                    self.mediaPlayer.rate = self.playbackRate
-                }
-                if let audio = self.mediaPlayer.audio {
-                    let targetVol = Int32(self.volumeInternal * 100.0)
-                    if audio.volume != targetVol {
-                        audio.volume = targetVol
-                    }
-                    if audio.isMuted != self.isMutedInternal {
-                        audio.isMuted = self.isMutedInternal
-                    }
-                }
-                if let media = self.mediaPlayer.media {
-                    let lenSeconds = Double(media.length.intValue) / 1000.0
-                    if lenSeconds.isFinite && !lenSeconds.isNaN && lenSeconds > 0 {
-                        self.duration = lenSeconds
-                    }
-                }
-                if let pending = self.pendingSeekSeconds, self.mediaPlayer.isSeekable || self.duration > 0 {
-                    self.pendingSeekSeconds = nil
-                    self.seek(to: pending)
-                }
-                self.refreshChaptersIfNeeded()
+                self.handlePlayingState()
             case .paused:
                 self.playbackState = .paused
             case .opening:
-                if self.mediaPlayer.isPlaying {
-                    self.didStartPlayback = true
-                    self.playbackState = .playing
-                } else if self.playbackState != .paused {
-                    self.playbackState = .buffering
-                }
+                self.handleOpeningState()
             case .error:
-                guard !self.hasReportedTerminalFailure else { return }
-                self.hasReportedTerminalFailure = true
-                self.didStartPlayback = false
-                let message = String(localized: .playerVlcPlaybackError)
-                self.playbackState = .failed(message)
-                self.onError?(NSError(
-                    domain: "TVVLCPlayerEngine",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: message]
-                ))
+                self.handleErrorState()
             case .stopped:
-                if case .failed = self.playbackState {
-                    return
-                }
-                if self.didStartPlayback && !self.isExplicitStop && !self.hasReportedTerminalFailure && !self.didEmitPlaybackEnded {
-                    self.didEmitPlaybackEnded = true
-                    self.didStartPlayback = false
-                    self.playbackState = .paused
-                    self.onPlaybackEnded?()
-                } else if self.playbackState != .loading {
-                    self.playbackState = .paused
-                }
+                self.handleStoppedState()
             case .stopping, .nothingSpecial:
                 break
             @unknown default:
@@ -830,6 +780,72 @@ extension TVVLCPlayerEngine: VLCMediaPlayerDelegate {
                     self.playbackState = .playing
                 }
             }
+        }
+    }
+
+    private func handlePlayingState() {
+        didStartPlayback = true
+        didEmitPlaybackEnded = false
+        playbackState = .playing
+        // VLC resets rate, volume and mute when (re)starting playback, so re-apply the user's settings.
+        if playbackRate != 1.0 {
+            mediaPlayer.rate = playbackRate
+        }
+        if let audio = mediaPlayer.audio {
+            let targetVol = Int32(volumeInternal * 100.0)
+            if audio.volume != targetVol {
+                audio.volume = targetVol
+            }
+            if audio.isMuted != isMutedInternal {
+                audio.isMuted = isMutedInternal
+            }
+        }
+        if let media = mediaPlayer.media {
+            let lenSeconds = Double(media.length.intValue) / 1000.0
+            if lenSeconds.isFinite && !lenSeconds.isNaN && lenSeconds > 0 {
+                duration = lenSeconds
+            }
+        }
+        if let pending = pendingSeekSeconds, mediaPlayer.isSeekable || duration > 0 {
+            pendingSeekSeconds = nil
+            seek(to: pending)
+        }
+        refreshChaptersIfNeeded()
+    }
+
+    private func handleOpeningState() {
+        if mediaPlayer.isPlaying {
+            didStartPlayback = true
+            playbackState = .playing
+        } else if playbackState != .paused {
+            playbackState = .buffering
+        }
+    }
+
+    private func handleErrorState() {
+        guard !hasReportedTerminalFailure else { return }
+        hasReportedTerminalFailure = true
+        didStartPlayback = false
+        let message = String(localized: .playerVlcPlaybackError)
+        playbackState = .failed(message)
+        onError?(NSError(
+            domain: "TVVLCPlayerEngine",
+            code: -2,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        ))
+    }
+
+    private func handleStoppedState() {
+        if case .failed = playbackState {
+            return
+        }
+        if didStartPlayback && !isExplicitStop && !hasReportedTerminalFailure && !didEmitPlaybackEnded {
+            didEmitPlaybackEnded = true
+            didStartPlayback = false
+            playbackState = .paused
+            onPlaybackEnded?()
+        } else if playbackState != .loading {
+            playbackState = .paused
         }
     }
 }
