@@ -124,7 +124,7 @@ struct FichierThemeTests {
         let reloaded = FichierThemeStore(userDefaults: defaults)
         #expect(reloaded.skin == .matrix)
         #expect(reloaded.appearanceMode == .light)
-        #expect(reloaded.palette == .matrix)
+        #expect(reloaded.skin.palette(for: .light) == .macintosh1984)
     }
 
     @Test("FichierAppearanceMode maps to expected SwiftUI ColorScheme")

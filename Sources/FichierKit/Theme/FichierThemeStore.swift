@@ -9,7 +9,7 @@ import Observation
 /// Observable store that persists the user's selected `FichierThemeSkin` and `FichierAppearanceMode`.
 @Observable
 @MainActor
-public final class FichierThemeStore: FichierThemeStoreProtocol {
+public final class FichierThemeStore {
     // MARK: - Constants
 
     private enum StorageKey {
@@ -34,11 +34,6 @@ public final class FichierThemeStore: FichierThemeStoreProtocol {
         didSet {
             userDefaults.set(appearanceMode.rawValue, forKey: StorageKey.appearanceMode)
         }
-    }
-
-    /// Resolved color palette for the active skin.
-    public var palette: FichierThemePalette {
-        skin.palette
     }
 
     private let userDefaults: UserDefaults
