@@ -8,7 +8,10 @@ import AMSMB2
 
 extension AMSMB2Client {
     static func validatePathComponents(_ path: String) throws {
-        let components = path.split(separator: "/")
+        if path.contains("\\") {
+            throw FileOperationError.invalidName(path)
+        }
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
         for component in components {
             let str = String(component).trimmingCharacters(in: .whitespacesAndNewlines)
             if str.isEmpty || str == "." || str == ".." || str.contains(":") {

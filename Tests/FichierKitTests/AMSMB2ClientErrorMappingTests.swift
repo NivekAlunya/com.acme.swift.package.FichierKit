@@ -68,7 +68,7 @@ struct AMSMB2ClientErrorMappingTests {
         #expect(await client.mapError(connectErr, share: nil) == .unreachable("192.168.1.100"))
     }
 
-    @Test("validatePathComponents rejects traversal, colons, and dot segments")
+    @Test("validatePathComponents rejects traversal, colons, backslashes, empty, and dot segments")
     func testValidatePathComponents() throws {
         try AMSMB2Client.validatePathComponents("Photos/2026/Vacation")
 
@@ -80,6 +80,15 @@ struct AMSMB2ClientErrorMappingTests {
         }
         #expect(throws: FileOperationError.self) {
             try AMSMB2Client.validatePathComponents("Folder/bad:name")
+        }
+        #expect(throws: FileOperationError.self) {
+            try AMSMB2Client.validatePathComponents("Folder\\..\\Secret")
+        }
+        #expect(throws: FileOperationError.self) {
+            try AMSMB2Client.validatePathComponents("Folder//File")
+        }
+        #expect(throws: FileOperationError.self) {
+            try AMSMB2Client.validatePathComponents("Folder/   /File")
         }
         #expect(AMSMB2Client.normalizeRelativePath("/Photos/2026/") == "Photos/2026")
         #expect(AMSMB2Client.normalizeRelativePath(".") == "")

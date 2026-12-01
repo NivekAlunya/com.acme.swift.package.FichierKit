@@ -82,15 +82,15 @@ extension AMSMB2Client {
     /// Atomically publishes a finished download. `replaceItemAt` swaps an existing file in one step,
     /// so concurrent readers never observe a partially written destination.
     static func installCompletedFile(from tempURL: URL, to destinationURL: URL) throws {
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
+        do {
+            try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
             _ = try FileManager.default.replaceItemAt(
                 destinationURL,
                 withItemAt: tempURL,
                 backupItemName: nil,
                 options: []
             )
-        } else {
-            try FileManager.default.moveItem(at: tempURL, to: destinationURL)
         }
     }
 
