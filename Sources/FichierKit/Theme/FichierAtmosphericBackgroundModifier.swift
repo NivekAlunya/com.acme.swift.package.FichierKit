@@ -5,9 +5,10 @@
 
 import SwiftUI
 
-/// Applies the Fichier atmospheric slate-indigo gradient on tvOS and in dark mode on iOS/macOS,
-/// while preserving the native system background in light mode.
+/// Applies the active `FichierThemePalette` atmospheric gradient on tvOS, in dark mode on iOS/macOS,
+/// and in light mode when required by the active skin (such as Macintosh 1984).
 public struct FichierAtmosphericBackgroundModifier: ViewModifier {
+    @Environment(\.fichierTheme) private var theme
     #if !os(tvOS)
     @Environment(\.colorScheme) private var colorScheme
     #endif
@@ -17,11 +18,11 @@ public struct FichierAtmosphericBackgroundModifier: ViewModifier {
     public func body(content: Content) -> some View {
         content.background {
             #if os(tvOS)
-            FichierTheme.atmosphericBackground
+            theme.atmosphericBackground
                 .ignoresSafeArea()
             #else
-            if colorScheme == .dark {
-                FichierTheme.atmosphericBackground
+            if theme.showsAtmosphericBackground(in: colorScheme) {
+                theme.atmosphericBackground
                     .ignoresSafeArea()
             }
             #endif
@@ -30,7 +31,7 @@ public struct FichierAtmosphericBackgroundModifier: ViewModifier {
 }
 
 public extension View {
-    /// Applies the Fichier atmospheric slate-indigo gradient on tvOS and dark-mode iOS/macOS canvases.
+    /// Applies the active theme's atmospheric background gradient when appropriate for the platform and color scheme.
     func fichierAtmosphericBackground() -> some View {
         modifier(FichierAtmosphericBackgroundModifier())
     }
