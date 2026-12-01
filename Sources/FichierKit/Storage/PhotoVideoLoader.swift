@@ -54,59 +54,12 @@ public actor PhotoVideoLoader {
         // (cancellable) rather than inside the PhotoKit callback.
         let stream = AsyncThrowingStream<@Sendable () async throws -> URL, any Error> { continuation in
             let requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
-                let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                if isCancelled || Task.isCancelled {
-                    continuation.finish(throwing: CancellationError())
-                    return
-                }
-
-                if let error = info?[PHImageErrorKey] as? Error {
-                    continuation.finish(throwing: error)
-                    return
-                }
-
-                // If PhotoKit passes an intermediate degraded callback, wait for the full-quality asset.
-                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                if isDegraded {
-                    return
-                }
-
-                // Plain video files are file-backed and can be played in place with no export.
-                // Compositions (Slow-Mo, edited clips) have no single file and must be exported.
-                if let urlAsset = avAsset as? AVURLAsset {
-                    let directURL = urlAsset.url
-                    continuation.yield { directURL }
-                    continuation.finish()
-                    return
-                }
-
-                guard let avAsset else {
-                    continuation.finish(throwing: NSError(
-                        domain: "PhotoVideoLoader",
-                        code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Unable to load video asset from Photos library."]
-                    ))
-                    return
-                }
-
-                guard let exporter = AVAssetExportSession(
-                    asset: avAsset,
-                    presetName: AVAssetExportPresetHighestQuality
-                ) else {
-                    continuation.finish(throwing: NSError(
-                        domain: "PhotoVideoLoader",
-                        code: 3,
-                        userInfo: [NSLocalizedDescriptionKey: "Failed to initialize video export session."]
-                    ))
-                    return
-                }
-
-                let box = PhotoExportSessionBox(session: exporter)
-                continuation.yield {
-                    try await box.session.export(to: tempExportURL, as: .mov)
-                    return tempExportURL
-                }
-                continuation.finish()
+                Self.handleAVAssetResult(
+                    avAsset: avAsset,
+                    info: info,
+                    tempExportURL: tempExportURL,
+                    continuation: continuation
+                )
             }
 
             continuation.onTermination = { termination in
@@ -134,6 +87,67 @@ public actor PhotoVideoLoader {
             try? FileManager.default.removeItem(at: tempExportURL)
             throw error
         }
+    }
+
+    private static func handleAVAssetResult(
+        avAsset: AVAsset?,
+        info: [AnyHashable: Any]?,
+        tempExportURL: URL,
+        continuation: AsyncThrowingStream<@Sendable () async throws -> URL, any Error>.Continuation
+    ) {
+        let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+        if isCancelled || Task.isCancelled {
+            continuation.finish(throwing: CancellationError())
+            return
+        }
+
+        if let error = info?[PHImageErrorKey] as? Error {
+            continuation.finish(throwing: error)
+            return
+        }
+
+        // If PhotoKit passes an intermediate degraded callback, wait for the full-quality asset.
+        let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+        if isDegraded {
+            return
+        }
+
+        // Plain video files are file-backed and can be played in place with no export.
+        // Compositions (Slow-Mo, edited clips) have no single file and must be exported.
+        if let urlAsset = avAsset as? AVURLAsset {
+            let directURL = urlAsset.url
+            continuation.yield { directURL }
+            continuation.finish()
+            return
+        }
+
+        guard let avAsset else {
+            continuation.finish(throwing: NSError(
+                domain: "PhotoVideoLoader",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Unable to load video asset from Photos library."]
+            ))
+            return
+        }
+
+        guard let exporter = AVAssetExportSession(
+            asset: avAsset,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else {
+            continuation.finish(throwing: NSError(
+                domain: "PhotoVideoLoader",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to initialize video export session."]
+            ))
+            return
+        }
+
+        let box = PhotoExportSessionBox(session: exporter)
+        continuation.yield {
+            try await box.session.export(to: tempExportURL, as: .mov)
+            return tempExportURL
+        }
+        continuation.finish()
     }
     #else
     public func loadVideoURL(for assetIdentifier: String) async throws -> URL {

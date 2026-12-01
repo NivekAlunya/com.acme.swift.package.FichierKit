@@ -75,77 +75,70 @@ public enum MediaFormatStyle: Sendable {
         formatInfo(for: item).color
     }
 
+    private static let videoColorsByExtension: [String: Color] = [
+        "mp4": .blue,
+        "mov": .cyan,
+        "m4v": .indigo,
+        "mkv": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "avi": .orange,
+        "webm": Color(red: 0.16, green: 0.68, blue: 0.38),
+        "flv": Color(red: 0.90, green: 0.25, blue: 0.25),
+        "f4v": Color(red: 0.90, green: 0.25, blue: 0.25),
+        "wmv": Color(red: 0.94, green: 0.62, blue: 0.12),
+        "asf": Color(red: 0.94, green: 0.62, blue: 0.12),
+        "ts": .mint,
+        "m2ts": .mint,
+        "mts": .mint,
+        "ogv": Color(red: 0.20, green: 0.70, blue: 0.50),
+        "3gp": .teal
+    ]
+
+    private static let subtypeColors: [PhotoSubtype: Color] = [
+        .livePhoto: Color.yellow.opacity(0.9),
+        .hdr: .purple,
+        .panorama: .indigo,
+        .portrait: .pink,
+        .screenshot: .mint,
+        .raw: Color(red: 0.58, green: 0.28, blue: 0.88),
+        .animated: .orange
+    ]
+
+    private static let photoColorsByExtension: [String: Color] = [
+        "png": .teal,
+        "jpg": .green,
+        "jpeg": .green,
+        "jpe": .green,
+        "jfif": .green,
+        "heic": .cyan,
+        "heif": .cyan,
+        "webp": .blue,
+        "avif": .blue,
+        "gif": .orange,
+        "pdf": Color(red: 0.90, green: 0.25, blue: 0.25),
+        "dng": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "cr2": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "cr3": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "nef": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "arw": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "raw": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "orf": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "rw2": Color(red: 0.58, green: 0.28, blue: 0.88),
+        "tif": .indigo,
+        "tiff": .indigo
+    ]
+
     /// Returns the accent color for a video extension.
     public static func videoColor(forExtension ext: String) -> Color {
         let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
-        switch normalized {
-        case "mp4":
-            return Color.blue
-        case "mov":
-            return Color.cyan
-        case "m4v":
-            return Color.indigo
-        case "mkv":
-            return Color(red: 0.58, green: 0.28, blue: 0.88)
-        case "avi":
-            return Color.orange
-        case "webm":
-            return Color(red: 0.16, green: 0.68, blue: 0.38)
-        case "flv", "f4v":
-            return Color(red: 0.90, green: 0.25, blue: 0.25)
-        case "wmv", "asf":
-            return Color(red: 0.94, green: 0.62, blue: 0.12)
-        case "ts", "m2ts", "mts":
-            return Color.mint
-        case "ogv":
-            return Color(red: 0.20, green: 0.70, blue: 0.50)
-        case "3gp":
-            return Color.teal
-        default:
-            return Color(white: 0.30)
-        }
+        return videoColorsByExtension[normalized] ?? Color(white: 0.30)
     }
 
     /// Returns the accent color for a photo or document extension, factoring in `PhotoSubtype`.
     public static func photoColor(forExtension ext: String, subtype: PhotoSubtype = .standard) -> Color {
-        switch subtype {
-        case .livePhoto:
-            return Color.yellow.opacity(0.9)
-        case .hdr:
-            return Color.purple
-        case .panorama:
-            return Color.indigo
-        case .portrait:
-            return Color.pink
-        case .screenshot:
-            return Color.mint
-        case .raw:
-            return Color(red: 0.58, green: 0.28, blue: 0.88)
-        case .animated:
-            return Color.orange
-        case .standard:
-            break
+        if let subtypeColor = subtypeColors[subtype] {
+            return subtypeColor
         }
         let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
-        switch normalized {
-        case "png":
-            return Color.teal
-        case "jpg", "jpeg", "jpe", "jfif":
-            return Color.green
-        case "heic", "heif":
-            return Color.cyan
-        case "webp", "avif":
-            return Color.blue
-        case "gif":
-            return Color.orange
-        case "pdf":
-            return Color(red: 0.90, green: 0.25, blue: 0.25)
-        case "dng", "cr2", "cr3", "nef", "arw", "raw", "orf", "rw2":
-            return Color(red: 0.58, green: 0.28, blue: 0.88)
-        case "tif", "tiff":
-            return Color.indigo
-        default:
-            return Color(white: 0.30)
-        }
+        return photoColorsByExtension[normalized] ?? Color(white: 0.30)
     }
 }

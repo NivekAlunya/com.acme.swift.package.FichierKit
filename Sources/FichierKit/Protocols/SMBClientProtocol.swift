@@ -130,7 +130,6 @@ public extension SMBClientProtocol {
         let total = try await fileSize(share: share, path: path)
         try Task.checkCancellation()
 
-        let chunkSize = 1_048_576
         let directoryURL = localURL.deletingLastPathComponent()
         let tempURL = directoryURL.appendingPathComponent("\(localURL.lastPathComponent).\(UUID().uuidString).part")
 
@@ -151,60 +150,13 @@ public extension SMBClientProtocol {
         let openedHandle = try FileHandle(forWritingTo: tempURL)
         fileHandle = openedHandle
 
-        var bytesWritten: Int64 = 0
-
-        if total > 0 {
-            while bytesWritten < total {
-                try Task.checkCancellation()
-                let remaining = total - bytesWritten
-                let requestLength = Int(min(Int64(chunkSize), remaining))
-                let chunk = try await readMediaRange(
-                    share: share,
-                    path: path,
-                    offset: bytesWritten,
-                    length: requestLength
-                )
-                try Task.checkCancellation()
-                guard !chunk.isEmpty else {
-                    throw SMBError.unknown("Unexpected end of file before completing download.")
-                }
-
-                let payload: Data
-                if Int64(chunk.count) > remaining {
-                    payload = chunk.prefix(Int(remaining))
-                } else {
-                    payload = chunk
-                }
-
-                try openedHandle.write(contentsOf: payload)
-                bytesWritten += Int64(payload.count)
-
-                if let progress, !progress(bytesWritten, total) {
-                    throw CancellationError()
-                }
-            }
-        } else {
-            while true {
-                try Task.checkCancellation()
-                let chunk = try await readMediaRange(
-                    share: share,
-                    path: path,
-                    offset: bytesWritten,
-                    length: chunkSize
-                )
-                try Task.checkCancellation()
-                if chunk.isEmpty {
-                    break
-                }
-
-                try openedHandle.write(contentsOf: chunk)
-                bytesWritten += Int64(chunk.count)
-
-                if let progress, !progress(bytesWritten, total) {
-                    throw CancellationError()
-                }
-            }
-        }
+        try await streamDownloadChunks(
+            share: share,
+            path: path,
+            total: total,
+            handle: openedHandle,
+            progress: progress
+        )
 
         try Task.checkCancellation()
         fileHandle = nil
@@ -222,5 +174,45 @@ public extension SMBClientProtocol {
             try FileManager.default.moveItem(at: tempURL, to: localURL)
         }
         shouldCleanupTempFile = false
+    }
+
+    private func streamDownloadChunks(
+        share: String,
+        path: String,
+        total: Int64,
+        handle: FileHandle,
+        progress: (@Sendable (Int64, Int64) -> Bool)?
+    ) async throws {
+        let chunkSize = 1_048_576
+        var bytesWritten: Int64 = 0
+
+        while total <= 0 || bytesWritten < total {
+            try Task.checkCancellation()
+            let remaining = total > 0 ? total - bytesWritten : Int64(chunkSize)
+            let requestLength = Int(min(Int64(chunkSize), remaining))
+            let chunk = try await readMediaRange(
+                share: share,
+                path: path,
+                offset: bytesWritten,
+                length: requestLength
+            )
+            try Task.checkCancellation()
+            if chunk.isEmpty {
+                if total > 0 {
+                    throw SMBError.unknown("Unexpected end of file before completing download.")
+                }
+                break
+            }
+
+            let payload = (total > 0 && Int64(chunk.count) > remaining)
+                ? chunk.prefix(Int(remaining))
+                : chunk
+            try handle.write(contentsOf: payload)
+            bytesWritten += Int64(payload.count)
+
+            if let progress, !progress(bytesWritten, total) {
+                throw CancellationError()
+            }
+        }
     }
 }

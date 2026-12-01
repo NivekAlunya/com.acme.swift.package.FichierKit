@@ -64,26 +64,44 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
             return true
         }
 
-        // Answer the content-information request: AVFoundation needs length and byte-range support
-        // before it will issue data requests.
-        if let info = loadingRequest.contentInformationRequest {
-            let ext = (fileName as NSString).pathExtension.lowercased()
-            if let utType = UTType(filenameExtension: ext) {
-                info.contentType = utType.identifier
-            } else if ext == "mov" {
-                info.contentType = "com.apple.quicktime-movie"
-            } else {
-                info.contentType = "public.mpeg-4"
-            }
-            info.contentLength = fileSize
-            info.isByteRangeAccessSupported = true
-        }
+        configureContentInformation(for: loadingRequest)
 
         guard let dataRequest = loadingRequest.dataRequest else {
             loadingRequest.finishLoading()
             return true
         }
 
+        guard let range = computeByteRange(for: dataRequest) else {
+            loadingRequest.finishLoading()
+            return true
+        }
+
+        streamRange(
+            startOffset: range.startOffset,
+            targetEnd: range.targetEnd,
+            loadingRequest: loadingRequest,
+            dataRequest: dataRequest
+        )
+        return true
+    }
+
+    private func configureContentInformation(for loadingRequest: AVAssetResourceLoadingRequest) {
+        // Answer the content-information request: AVFoundation needs length and byte-range support
+        // before it will issue data requests.
+        guard let info = loadingRequest.contentInformationRequest else { return }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        if let utType = UTType(filenameExtension: ext) {
+            info.contentType = utType.identifier
+        } else if ext == "mov" {
+            info.contentType = "com.apple.quicktime-movie"
+        } else {
+            info.contentType = "public.mpeg-4"
+        }
+        info.contentLength = fileSize
+        info.isByteRangeAccessSupported = true
+    }
+
+    private func computeByteRange(for dataRequest: AVAssetResourceLoadingDataRequest) -> (startOffset: Int64, targetEnd: Int64)? {
         // `currentOffset` (not `requestedOffset`) so a request partially fulfilled earlier resumes
         // where it stopped. `requestsAllDataToEndOfResource` means "length is unbounded".
         let startOffset = dataRequest.currentOffset
@@ -92,18 +110,17 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
             ? remaining
             : Int64(dataRequest.requestedLength)
         let safeLength = Int(min(max(0, requestedCount), remaining, Int64(Int.max)))
+        guard safeLength > 0 else { return nil }
+        return (startOffset, startOffset + Int64(safeLength))
+    }
 
-        guard safeLength > 0 else {
-            loadingRequest.finishLoading()
-            return true
-        }
-
-        let targetEnd = startOffset + Int64(safeLength)
+    private func streamRange(
+        startOffset: Int64,
+        targetEnd: Int64,
+        loadingRequest: AVAssetResourceLoadingRequest,
+        dataRequest: AVAssetResourceLoadingDataRequest
+    ) {
         let tracker = self.taskTracker
-        let targetClient = self.client
-        let targetShare = self.share
-        let targetPath = self.path
-        let targetChunkSize = self.chunkSize
         // Identify the request by object identity so `didCancel` can find and cancel the matching task.
         let requestID = ObjectIdentifier(loadingRequest)
 
@@ -113,59 +130,19 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         Task {
             let started = await tracker.runTask(for: requestID, isCancelled: loadingRequest.isCancelled) {
                 do {
-                    var currentOffset = startOffset
-                    var reachedPrematureEOF = false
+                    guard let result = try await self.readAndForwardChunks(
+                        startOffset: startOffset,
+                        targetEnd: targetEnd,
+                        loadingRequest: loadingRequest,
+                        dataRequest: dataRequest
+                    ) else { return }
 
-                    while currentOffset < targetEnd {
-                        if Task.isCancelled || loadingRequest.isCancelled {
-                            if !loadingRequest.isCancelled && !loadingRequest.isFinished {
-                                loadingRequest.finishLoading(with: CancellationError())
-                            }
-                            return
-                        }
-
-                        let bytesToRead = min(targetChunkSize, Int(targetEnd - currentOffset))
-                        let chunk = try await targetClient.readMediaRange(
-                            share: targetShare,
-                            path: targetPath,
-                            offset: currentOffset,
-                            length: bytesToRead
-                        )
-
-                        if Task.isCancelled || loadingRequest.isCancelled {
-                            if !loadingRequest.isCancelled && !loadingRequest.isFinished {
-                                loadingRequest.finishLoading(with: CancellationError())
-                            }
-                            return
-                        }
-                        if chunk.isEmpty {
-                            reachedPrematureEOF = true
-                            break
-                        }
-
-                        dataRequest.respond(with: chunk)
-                        currentOffset += Int64(chunk.count)
-                    }
-
-                    if !loadingRequest.isCancelled && !loadingRequest.isFinished {
-                        if Task.isCancelled {
-                            loadingRequest.finishLoading(with: CancellationError())
-                        } else if currentOffset >= targetEnd {
-                            loadingRequest.finishLoading()
-                        } else if reachedPrematureEOF {
-                            loadingRequest.finishLoading(with: NSError(
-                                domain: "SMBAVAssetResourceLoaderDelegate",
-                                code: -2,
-                                userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF at offset \(currentOffset) of \(targetEnd)."]
-                            ))
-                        } else {
-                            loadingRequest.finishLoading(with: NSError(
-                                domain: "SMBAVAssetResourceLoaderDelegate",
-                                code: -3,
-                                userInfo: [NSLocalizedDescriptionKey: "Incomplete byte range read."]
-                            ))
-                        }
-                    }
+                    self.finishLoadingRequest(
+                        loadingRequest,
+                        currentOffset: result.currentOffset,
+                        targetEnd: targetEnd,
+                        reachedPrematureEOF: result.reachedPrematureEOF
+                    )
                 } catch {
                     if !loadingRequest.isCancelled && !loadingRequest.isFinished {
                         loadingRequest.finishLoading(with: error)
@@ -176,8 +153,77 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                 loadingRequest.finishLoading(with: CancellationError())
             }
         }
+    }
 
+    private func readAndForwardChunks(
+        startOffset: Int64,
+        targetEnd: Int64,
+        loadingRequest: AVAssetResourceLoadingRequest,
+        dataRequest: AVAssetResourceLoadingDataRequest
+    ) async throws -> (currentOffset: Int64, reachedPrematureEOF: Bool)? {
+        var currentOffset = startOffset
+        var reachedPrematureEOF = false
+
+        while currentOffset < targetEnd {
+            if isRequestCancelled(loadingRequest) {
+                return nil
+            }
+
+            let bytesToRead = min(chunkSize, Int(targetEnd - currentOffset))
+            let chunk = try await client.readMediaRange(
+                share: share,
+                path: path,
+                offset: currentOffset,
+                length: bytesToRead
+            )
+
+            if isRequestCancelled(loadingRequest) {
+                return nil
+            }
+            if chunk.isEmpty {
+                reachedPrematureEOF = true
+                break
+            }
+
+            dataRequest.respond(with: chunk)
+            currentOffset += Int64(chunk.count)
+        }
+
+        return (currentOffset, reachedPrematureEOF)
+    }
+
+    private func isRequestCancelled(_ loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        guard Task.isCancelled || loadingRequest.isCancelled else { return false }
+        if !loadingRequest.isCancelled && !loadingRequest.isFinished {
+            loadingRequest.finishLoading(with: CancellationError())
+        }
         return true
+    }
+
+    private func finishLoadingRequest(
+        _ loadingRequest: AVAssetResourceLoadingRequest,
+        currentOffset: Int64,
+        targetEnd: Int64,
+        reachedPrematureEOF: Bool
+    ) {
+        guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
+        if Task.isCancelled {
+            loadingRequest.finishLoading(with: CancellationError())
+        } else if currentOffset >= targetEnd {
+            loadingRequest.finishLoading()
+        } else if reachedPrematureEOF {
+            loadingRequest.finishLoading(with: NSError(
+                domain: "SMBAVAssetResourceLoaderDelegate",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF at offset \(currentOffset) of \(targetEnd)."]
+            ))
+        } else {
+            loadingRequest.finishLoading(with: NSError(
+                domain: "SMBAVAssetResourceLoaderDelegate",
+                code: -3,
+                userInfo: [NSLocalizedDescriptionKey: "Incomplete byte range read."]
+            ))
+        }
     }
 
     /// Called when AVFoundation abandons a request (seek, teardown). Cancels the matching SMB read task.

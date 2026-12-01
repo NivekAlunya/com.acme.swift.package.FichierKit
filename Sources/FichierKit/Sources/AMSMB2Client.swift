@@ -735,35 +735,46 @@ public actor AMSMB2Client: SMBClientProtocol {
             return smbError
         }
         if let posix = error as? POSIXError {
-            switch posix.code {
-            case .EACCES, .EPERM, .EAUTH:
-                return .badCredentials
-            case .ETIMEDOUT:
-                return .timeout
-            case .ECONNREFUSED, .EHOSTUNREACH, .ENETUNREACH, .ENOTCONN, .EHOSTDOWN:
-                return .unreachable(server.host)
-            case .ENOENT:
-                if let share {
-                    return .shareNotFound(share)
-                }
-                return .unknown(posix.localizedDescription)
-            default:
-                return .unknown(posix.localizedDescription)
-            }
+            return mapPOSIXError(posix, share: share)
         }
+        return mapErrorMessage(error.localizedDescription)
+    }
+
+    private func mapPOSIXError(_ posix: POSIXError, share: String?) -> SMBError {
+        switch posix.code {
+        case .EACCES, .EPERM, .EAUTH:
+            return .badCredentials
+        case .ETIMEDOUT:
+            return .timeout
+        case .ECONNREFUSED, .EHOSTUNREACH, .ENETUNREACH, .ENOTCONN, .EHOSTDOWN:
+            return .unreachable(server.host)
+        case .ENOENT:
+            if let share {
+                return .shareNotFound(share)
+            }
+            return .unknown(posix.localizedDescription)
+        default:
+            return .unknown(posix.localizedDescription)
+        }
+    }
+
+    private func mapErrorMessage(_ localizedDescription: String) -> SMBError {
         // Fallback heuristic: AMSMB2 surfaces some libsmb2 failures as plain `NSError`s with only a
         // localized message, so classify by keyword. Order matters ("timed out" before generic "connect").
-        let desc = error.localizedDescription.lowercased()
-        if desc.contains("auth") || desc.contains("logon") || desc.contains("credential") || desc.contains("permission") {
+        let desc = localizedDescription.lowercased()
+        let authKeywords = ["auth", "logon", "credential", "permission"]
+        if authKeywords.contains(where: desc.contains) {
             return .badCredentials
         }
-        if desc.contains("timed out") || desc.contains("timeout") || desc.contains("status_io_timeout") || desc.contains("0xc00000b5") {
+        let timeoutKeywords = ["timed out", "timeout", "status_io_timeout", "0xc00000b5"]
+        if timeoutKeywords.contains(where: desc.contains) {
             return .timeout
         }
-        if desc.contains("connect") || desc.contains("unreachable") || desc.contains("refused") || desc.contains("host") {
+        let unreachableKeywords = ["connect", "unreachable", "refused", "host"]
+        if unreachableKeywords.contains(where: desc.contains) {
             return .unreachable(server.host)
         }
-        return .unknown(error.localizedDescription)
+        return .unknown(localizedDescription)
     }
 
     private static func normalizeRelativePath(_ path: String) -> String {

@@ -139,42 +139,49 @@ public final class SMBHostDiscovery: SMBHostDiscoveryProtocol {
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             Task { @MainActor [weak self, weak connection] in
                 guard let self, let connection else { return }
-                guard self.pendingConnections[hostName] === connection else { return }
-
-                switch state {
-                case .ready:
-                    if let innerEndpoint = connection.currentPath?.remoteEndpoint,
-                       case let .hostPort(resolvedHost, _) = innerEndpoint {
-                        let ipv4String: String?
-                        switch resolvedHost {
-                        case .ipv4(let ip):
-                            let raw = "\(ip)"
-                            ipv4String = raw.components(separatedBy: "%").first ?? raw
-                        case .name(let hostname, _):
-                            ipv4String = hostname
-                        case .ipv6:
-                            ipv4String = nil
-                        @unknown default:
-                            ipv4String = nil
-                        }
-
-                        if let validHost = ipv4String, !validHost.isEmpty {
-                            self.updateResolvedHost(for: hostName, resolvedHost: validHost)
-                        }
-                    }
-                    self.pendingConnections.removeValue(forKey: hostName)
-                    connection.cancel()
-                case .failed, .cancelled:
-                    self.pendingConnections.removeValue(forKey: hostName)
-                    connection.cancel()
-                default:
-                    break
-                }
+                self.handleConnectionState(state, connection: connection, hostName: hostName)
             }
         }
 
         // Network.framework's NWConnection C/ObjC callback API requires a DispatchQueue.
         connection.start(queue: .main)
+    }
+
+    private func handleConnectionState(
+        _ state: NWConnection.State,
+        connection: NWConnection,
+        hostName: String
+    ) {
+        guard pendingConnections[hostName] === connection else { return }
+
+        switch state {
+        case .ready:
+            if let validHost = Self.extractIPv4Host(from: connection.currentPath?.remoteEndpoint), !validHost.isEmpty {
+                updateResolvedHost(for: hostName, resolvedHost: validHost)
+            }
+            pendingConnections.removeValue(forKey: hostName)
+            connection.cancel()
+        case .failed, .cancelled:
+            pendingConnections.removeValue(forKey: hostName)
+            connection.cancel()
+        default:
+            break
+        }
+    }
+
+    private static func extractIPv4Host(from endpoint: NWEndpoint?) -> String? {
+        guard let endpoint, case let .hostPort(resolvedHost, _) = endpoint else { return nil }
+        switch resolvedHost {
+        case .ipv4(let ip):
+            let raw = "\(ip)"
+            return raw.components(separatedBy: "%").first ?? raw
+        case .name(let hostname, _):
+            return hostname
+        case .ipv6:
+            return nil
+        @unknown default:
+            return nil
+        }
     }
 
     private func updateResolvedHost(for name: String, resolvedHost: String) {
