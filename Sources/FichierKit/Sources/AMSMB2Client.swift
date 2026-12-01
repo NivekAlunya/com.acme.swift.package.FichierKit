@@ -270,9 +270,14 @@ public actor AMSMB2Client: SMBClientProtocol {
     }
 
     private func fetchAndMapDirectoryEntries(share: String, normalizedPath: String) async throws -> [MediaSourceItem] {
-        try await withRetry(maxAttempts: 4, share: share, backoffMultiplier: 1.5, onRetryableError: { [self] _ in
-            directorySnapshot = nil
-        }) { _, forceReconnect in
+        try await withRetry(
+            maxAttempts: 4,
+            share: share,
+            backoffMultiplier: 1.5,
+            onRetryableError: { [self] _ in
+                directorySnapshot = nil
+            },
+            operation: { _, forceReconnect in
             let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
             try Task.checkCancellation()
 
@@ -326,7 +331,7 @@ public actor AMSMB2Client: SMBClientProtocol {
             }
 
             return results
-        }
+        })
     }
 
     private func performReadFileData(share: String, path: String, maxBytes: Int64?) async throws -> Data {
