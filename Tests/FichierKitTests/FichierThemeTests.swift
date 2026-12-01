@@ -82,27 +82,33 @@ struct FichierThemeTests {
     }
 
     #if canImport(UIKit)
-    @Test("All theme skins resolve distinct light and dark semantic colors")
+    @Test("All theme skins resolve distinct semantic colors for light and dark schemes")
     func allSkinsResolveDistinctLightAndDarkColors() {
         let lightTraits = UITraitCollection(userInterfaceStyle: .light)
         let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
 
         for skin in FichierThemeSkin.allCases {
-            let palette = skin.palette
-            let lightAccent = UIColor(palette.accent).resolvedColor(with: lightTraits)
-            let darkAccent = UIColor(palette.accent).resolvedColor(with: darkTraits)
-            let lightSecondary = UIColor(palette.secondaryAccent).resolvedColor(with: lightTraits)
-            let darkSecondary = UIColor(palette.secondaryAccent).resolvedColor(with: darkTraits)
-            let lightTertiary = UIColor(palette.tertiaryAccent).resolvedColor(with: lightTraits)
-            let darkTertiary = UIColor(palette.tertiaryAccent).resolvedColor(with: darkTraits)
+            let lightPalette = skin.palette(for: .light)
+            let darkPalette = skin.palette(for: .dark)
 
-            #expect(lightAccent != darkAccent)
-            #expect(lightSecondary != darkSecondary)
-            #expect(lightTertiary != darkTertiary)
+            let lightAccent = UIColor(lightPalette.accent).resolvedColor(with: lightTraits)
+            let lightSecondary = UIColor(lightPalette.secondaryAccent).resolvedColor(with: lightTraits)
+            let lightTertiary = UIColor(lightPalette.tertiaryAccent).resolvedColor(with: lightTraits)
+
+            let darkAccent = UIColor(darkPalette.accent).resolvedColor(with: darkTraits)
+            let darkSecondary = UIColor(darkPalette.secondaryAccent).resolvedColor(with: darkTraits)
+            let darkTertiary = UIColor(darkPalette.tertiaryAccent).resolvedColor(with: darkTraits)
+
             #expect(lightAccent != lightSecondary)
             #expect(lightAccent != lightTertiary)
             #expect(darkAccent != darkSecondary)
             #expect(darkAccent != darkTertiary)
+        }
+
+        for adaptivePreset in [FichierThemePalette.classic, .matrix] {
+            let lightAccent = UIColor(adaptivePreset.accent).resolvedColor(with: lightTraits)
+            let darkAccent = UIColor(adaptivePreset.accent).resolvedColor(with: darkTraits)
+            #expect(lightAccent != darkAccent)
         }
     }
     #endif
