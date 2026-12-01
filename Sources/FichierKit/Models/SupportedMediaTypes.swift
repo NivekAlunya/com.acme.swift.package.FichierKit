@@ -91,45 +91,40 @@ public enum SupportedMediaTypes: Sendable {
         ext.lowercased() == "gif"
     }
 
+    private static let mimeTypesByExtension: [String: String] = [
+        "mkv": "video/x-matroska",
+        "webm": "video/webm",
+        "avi": "video/x-msvideo",
+        "mp4": "video/mp4",
+        "mov": "video/quicktime",
+        "m4v": "video/x-m4v",
+        "3gp": "video/3gpp",
+        "flv": "video/x-flv",
+        "f4v": "video/x-flv",
+        "wmv": "video/x-ms-wmv",
+        "asf": "video/x-ms-wmv",
+        "ts": "video/mp2t",
+        "m2ts": "video/mp2t",
+        "mts": "video/mp2t",
+        "mpg": "video/mpeg",
+        "mpeg": "video/mpeg",
+        "m2v": "video/mpeg",
+        "vob": "video/mpeg",
+        "ogv": "video/ogg",
+        "rm": "application/vnd.rn-realmedia",
+        "mxf": "application/mxf",
+        "pdf": "application/pdf"
+    ]
+
     /// Resolves the MIME content-type string for a given file extension.
     public static func mimeType(for ext: String) -> String {
         let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
-        switch normalized {
-        case "mkv":
-            return "video/x-matroska"
-        case "webm":
-            return "video/webm"
-        case "avi":
-            return "video/x-msvideo"
-        case "mp4":
-            return "video/mp4"
-        case "mov":
-            return "video/quicktime"
-        case "m4v":
-            return "video/x-m4v"
-        case "3gp":
-            return "video/3gpp"
-        case "flv", "f4v":
-            return "video/x-flv"
-        case "wmv", "asf":
-            return "video/x-ms-wmv"
-        case "ts", "m2ts", "mts":
-            return "video/mp2t"
-        case "mpg", "mpeg", "m2v", "vob":
-            return "video/mpeg"
-        case "ogv":
-            return "video/ogg"
-        case "rm":
-            return "application/vnd.rn-realmedia"
-        case "mxf":
-            return "application/mxf"
-        case "pdf":
-            return "application/pdf"
-        default:
-            if let utType = UTType(filenameExtension: normalized), let mime = utType.preferredMIMEType {
-                return mime
-            }
-            return "video/x-matroska"
+        if let mapped = mimeTypesByExtension[normalized] {
+            return mapped
         }
+        if let utType = UTType(filenameExtension: normalized), let mime = utType.preferredMIMEType {
+            return mime
+        }
+        return "video/x-matroska"
     }
 }

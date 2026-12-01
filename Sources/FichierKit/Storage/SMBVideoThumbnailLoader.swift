@@ -72,17 +72,16 @@ public actor SMBVideoThumbnailLoader {
             return nil
         }
 
-        let image = await fetchSMBThumbnail(
-            sharesSource: sharesSource,
+        let request = SMBVideoThumbnailRequest(
             share: share,
             path: path,
             fileName: fileName,
             fileSize: fileSize,
-            fileExtension: ext,
             maxDimension: maxDimension,
             cacheKey: cacheKey,
             itemID: itemID
         )
+        let image = await fetchSMBThumbnail(sharesSource: sharesSource, request: request)
 
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
@@ -165,29 +164,22 @@ public actor SMBVideoThumbnailLoader {
 
     private func fetchSMBThumbnail(
         sharesSource: SharesMediaSource,
-        share: String,
-        path: String,
-        fileName: String,
-        fileSize: Int64,
-        fileExtension: String,
-        maxDimension: CGFloat,
-        cacheKey: String,
-        itemID: String? = nil
+        request: SMBVideoThumbnailRequest
     ) async -> UIImage? {
         try? await smbLimiter.withPermit {
             guard !Task.isCancelled else { return nil as UIImage? }
-            if let cached = await self.cachedThumbnail(forKey: cacheKey) {
+            if let cached = await self.cachedThumbnail(forKey: request.cacheKey) {
                 return cached
             }
 
             let resolvedSize: Int64
-            if fileSize > 0 {
-                resolvedSize = fileSize
+            if request.fileSize > 0 {
+                resolvedSize = request.fileSize
             } else {
                 do {
-                    resolvedSize = try await sharesSource.client.fileSize(share: share, path: path)
+                    resolvedSize = try await sharesSource.client.fileSize(share: request.share, path: request.path)
                 } catch {
-                    logw("Failed to resolve SMB video size for \(FichierKitLog.redacted(path)): \(error.localizedDescription)")
+                    logw("Failed to resolve SMB video size for \(FichierKitLog.redacted(request.path)): \(error.localizedDescription)")
                     resolvedSize = 0
                 }
             }
@@ -200,12 +192,12 @@ public actor SMBVideoThumbnailLoader {
                 client: sharesSource.client,
                 server: sharesSource.server,
                 password: sharesSource.password,
-                share: share,
-                path: path,
-                fileName: fileName,
+                share: request.share,
+                path: request.path,
+                fileName: request.fileName,
                 fileSize: resolvedSize,
-                maxDimension: maxDimension,
-                itemID: itemID
+                maxDimension: request.maxDimension,
+                itemID: request.itemID
             )
         }
     }
@@ -229,10 +221,20 @@ public actor SMBVideoThumbnailLoader {
         guard fileSize > 0, !Task.isCancelled else { return nil }
         let ext = fileExtension(fileName: fileName, fallbackPath: path)
         if !SupportedMediaTypes.isExtendedVideo(extension: ext) {
+            let request = SMBVideoThumbnailRequest(
+                share: share,
+                path: path,
+                fileName: fileName,
+                fileSize: fileSize,
+                maxDimension: maxDimension,
+                cacheKey: "",
+                itemID: itemID
+            )
             if let nativeImage = await extractWithSMBAVFoundation(
-                client: client, share: share, path: path, fileName: fileName,
-                fileSize: fileSize, maxDimension: maxDimension, timeoutSeconds: 12.0,
-                itemID: itemID, sampleAttempt: sampleAttempt
+                client: client,
+                request: request,
+                timeoutSeconds: 12.0,
+                sampleAttempt: sampleAttempt
             ) {
                 return nativeImage
             }
@@ -290,24 +292,19 @@ public actor SMBVideoThumbnailLoader {
 
     private nonisolated static func extractWithSMBAVFoundation(
         client: any SMBClientProtocol,
-        share: String,
-        path: String,
-        fileName: String,
-        fileSize: Int64,
-        maxDimension: CGFloat,
+        request: SMBVideoThumbnailRequest,
         timeoutSeconds: Double,
-        itemID: String? = nil,
         sampleAttempt: Int = 0
     ) async -> UIImage? {
-        guard !Task.isCancelled, fileSize > 0 else { return nil }
+        guard !Task.isCancelled, request.fileSize > 0 else { return nil }
 
-        let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: fileName)
+        let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: request.fileName)
         let delegate = SMBAVAssetResourceLoaderDelegate(
             client: client,
-            share: share,
-            path: path,
-            fileName: fileName,
-            fileSize: fileSize
+            share: request.share,
+            path: request.path,
+            fileName: request.fileName,
+            fileSize: request.fileSize
         )
         let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
@@ -321,9 +318,9 @@ public actor SMBVideoThumbnailLoader {
         let result = await withTaskCancellationHandler {
             await extractWithAVFoundation(
                 asset: asset,
-                maxDimension: maxDimension,
+                maxDimension: request.maxDimension,
                 timeoutSeconds: timeoutSeconds,
-                itemID: itemID,
+                itemID: request.itemID,
                 sampleAttempt: sampleAttempt,
                 onAbort: {
                     delegate.cancelAll()

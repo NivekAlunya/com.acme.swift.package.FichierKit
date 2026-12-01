@@ -15,8 +15,8 @@ public actor AMSMB2Client: SMBClientProtocol {
     private let password: String
     private let sessionFactory: @Sendable (SavedSMBConnection, String) throws -> any SMB2SessionProtocol
     private var manager: (any SMB2SessionProtocol)?
-    private var connectedShare: String?
-    private var directorySnapshot: AMSMB2DirectorySnapshot?
+    var connectedShare: String?
+    var directorySnapshot: AMSMB2DirectorySnapshot?
     private let operationLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
 
     public init(server: SavedSMBConnection, password: String) {
@@ -58,19 +58,13 @@ public actor AMSMB2Client: SMBClientProtocol {
     public func listDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try await operationLimiter.withPermit {
             try await self.performListDirectoryPage(
                 share: share,
                 path: path,
-                cursor: cursor,
-                pageSize: pageSize,
-                sortBy: sortKey,
-                order: sortOrder
+                request: request
             )
         }
     }
@@ -211,19 +205,16 @@ public actor AMSMB2Client: SMBClientProtocol {
     private func performListDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try Task.checkCancellation()
-        guard pageSize > 0 else {
+        guard request.pageSize > 0 else {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
         }
 
         let normalizedPath = Self.normalizeRelativePath(path)
         let offset: Int
-        if let cursor {
+        if let cursor = request.cursor {
             guard let parsedOffset = Int(cursor), parsedOffset >= 0 else {
                 return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
             }
@@ -235,11 +226,11 @@ public actor AMSMB2Client: SMBClientProtocol {
 
         let sortedItems: [MediaSourceItem]
         if let snapshot = directorySnapshot,
-           cursor != nil,
+           request.cursor != nil,
            snapshot.share == share,
            snapshot.normalizedPath == normalizedPath,
-           snapshot.sortKey == sortKey,
-           snapshot.sortOrder == sortOrder {
+           snapshot.sortKey == request.sortKey,
+           snapshot.sortOrder == request.sortOrder {
             sortedItems = snapshot.items
         } else {
             directorySnapshot = nil
@@ -247,8 +238,8 @@ public actor AMSMB2Client: SMBClientProtocol {
             try Task.checkCancellation()
             sortedItems = MediaSourceItemSortComparator.sortFoldersFirst(
                 mapped,
-                sortBy: sortKey,
-                order: sortOrder
+                sortBy: request.sortKey,
+                order: request.sortOrder
             )
         }
 
@@ -257,14 +248,14 @@ public actor AMSMB2Client: SMBClientProtocol {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: sortedItems.count)
         }
 
-        let endIndex = min(offset + pageSize, sortedItems.count)
+        let endIndex = min(offset + request.pageSize, sortedItems.count)
         let hasMore = endIndex < sortedItems.count
         if hasMore {
             directorySnapshot = AMSMB2DirectorySnapshot(
                 share: share,
                 normalizedPath: normalizedPath,
-                sortKey: sortKey,
-                sortOrder: sortOrder,
+                sortKey: request.sortKey,
+                sortOrder: request.sortOrder,
                 items: sortedItems
             )
         } else {
@@ -279,9 +270,14 @@ public actor AMSMB2Client: SMBClientProtocol {
     }
 
     private func fetchAndMapDirectoryEntries(share: String, normalizedPath: String) async throws -> [MediaSourceItem] {
-        try await withRetry(maxAttempts: 4, share: share, backoffMultiplier: 1.5, onRetryableError: { [self] _ in
-            directorySnapshot = nil
-        }) { _, forceReconnect in
+        try await withRetry(
+            maxAttempts: 4,
+            share: share,
+            backoffMultiplier: 1.5,
+            onRetryableError: { [self] _ in
+                directorySnapshot = nil
+            },
+            operation: { _, forceReconnect in
             let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
             try Task.checkCancellation()
 
@@ -335,7 +331,7 @@ public actor AMSMB2Client: SMBClientProtocol {
             }
 
             return results
-        }
+        })
     }
 
     private func performReadFileData(share: String, path: String, maxBytes: Int64?) async throws -> Data {
@@ -395,29 +391,25 @@ public actor AMSMB2Client: SMBClientProtocol {
             let tempURL = directoryURL.appendingPathComponent(
                 "\(localURL.lastPathComponent).\(UUID().uuidString).part"
             )
-            try await performSingleDownloadAttempt(
+            let attempt = AMSMB2DownloadAttempt(
                 share: share,
                 normalizedPath: normalizedPath,
                 tempURL: tempURL,
                 destinationURL: localURL,
-                forceReconnect: forceReconnect,
-                progress: progress
+                forceReconnect: forceReconnect
             )
+            try await performSingleDownloadAttempt(attempt, progress: progress)
         }
     }
 
     private func performSingleDownloadAttempt(
-        share: String,
-        normalizedPath: String,
-        tempURL: URL,
-        destinationURL: URL,
-        forceReconnect: Bool,
+        _ attempt: AMSMB2DownloadAttempt,
         progress: (@Sendable (Int64, Int64) -> Bool)?
     ) async throws {
         var shouldCleanupTempFile = true
         defer {
             if shouldCleanupTempFile {
-                try? FileManager.default.removeItem(at: tempURL)
+                try? FileManager.default.removeItem(at: attempt.tempURL)
             }
         }
 
@@ -425,11 +417,11 @@ public actor AMSMB2Client: SMBClientProtocol {
         // generic error. This flag records that *we* requested the abort so it can be reported as
         // `CancellationError` instead of a retryable network failure. `Mutex` guards cross-thread access.
         let cancelledByProgress = Mutex(false)
-        let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
+        let mgr = try await ensureConnected(to: attempt.share, forceReconnect: attempt.forceReconnect)
         try Task.checkCancellation()
 
         do {
-            try await mgr.downloadItem(atPath: normalizedPath, to: tempURL) { bytes, total in
+            try await mgr.downloadItem(atPath: attempt.normalizedPath, to: attempt.tempURL) { bytes, total in
                 if Task.isCancelled {
                     cancelledByProgress.withLock { $0 = true }
                     return false
@@ -451,129 +443,8 @@ public actor AMSMB2Client: SMBClientProtocol {
             throw CancellationError()
         }
 
-        try Self.installCompletedFile(from: tempURL, to: destinationURL)
+        try Self.installCompletedFile(from: attempt.tempURL, to: attempt.destinationURL)
         shouldCleanupTempFile = false
-    }
-
-    private static func validatePathComponents(_ path: String) throws {
-        let components = path.split(separator: "/")
-        for component in components {
-            let str = String(component).trimmingCharacters(in: .whitespacesAndNewlines)
-            if str.isEmpty || str == "." || str == ".." || str.contains(":") {
-                throw FileOperationError.invalidName(String(component))
-            }
-        }
-    }
-
-    private static func isPermanentFilesystemError(_ error: Error) -> Bool {
-        if let posix = error as? POSIXError {
-            switch posix.code {
-            case .ENOENT, .EACCES, .EPERM, .EEXIST, .ENOTDIR, .EISDIR, .EINVAL, .ENOTEMPTY:
-                return true
-            default:
-                return false
-            }
-        }
-        return false
-    }
-
-    private func withWriteRetry(
-        share: String,
-        existingItemName: String? = nil,
-        operation: (any SMB2SessionProtocol) async throws -> Void
-    ) async throws {
-        let maxAttempts = 2
-        var lastError: Error?
-
-        for attempt in 1...maxAttempts {
-            try Task.checkCancellation()
-            do {
-                let mgr = try await ensureConnected(to: share, forceReconnect: attempt > 1)
-                try Task.checkCancellation()
-                try await operation(mgr)
-                directorySnapshot = nil
-                return
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let fileOp as FileOperationError {
-                throw fileOp
-            } catch {
-                if Task.isCancelled { throw CancellationError() }
-                if let itemName = existingItemName {
-                    if let posix = error as? POSIXError, posix.code == .EEXIST {
-                        throw FileOperationError.itemAlreadyExists(itemName)
-                    }
-                    let desc = error.localizedDescription.lowercased()
-                    if desc.contains("exists") || desc.contains("already") {
-                        throw FileOperationError.itemAlreadyExists(itemName)
-                    }
-                }
-                if Self.isPermanentFilesystemError(error) {
-                    throw mapError(error, share: share)
-                }
-                connectedShare = nil
-                lastError = error
-                if attempt < maxAttempts {
-                    try await Task.sleep(for: .milliseconds(200))
-                }
-            }
-        }
-
-        throw mapError(lastError ?? SMBError.unreachable(server.host), share: share)
-    }
-
-    private func performCreateDirectory(share: String, path: String) async throws {
-        let normalized = Self.normalizeRelativePath(path)
-        guard !normalized.isEmpty else {
-            throw FileOperationError.invalidName(path)
-        }
-        try Self.validatePathComponents(normalized)
-        let folderName = String(normalized.split(separator: "/").last ?? "")
-
-        try await withWriteRetry(share: share, existingItemName: folderName) { mgr in
-            try await mgr.createDirectory(atPath: normalized)
-        }
-    }
-
-    private func performRemoveItem(share: String, path: String) async throws {
-        let normalized = Self.normalizeRelativePath(path)
-        guard !normalized.isEmpty else {
-            throw FileOperationError.invalidName(path)
-        }
-        try Self.validatePathComponents(normalized)
-
-        try await withWriteRetry(share: share) { mgr in
-            try await mgr.removeItem(atPath: normalized)
-        }
-    }
-
-    private func performMoveItem(share: String, fromPath: String, toPath: String) async throws {
-        let normFrom = Self.normalizeRelativePath(fromPath)
-        let normTo = Self.normalizeRelativePath(toPath)
-        guard !normFrom.isEmpty else {
-            throw FileOperationError.invalidName(fromPath)
-        }
-        guard !normTo.isEmpty else {
-            throw FileOperationError.invalidName(toPath)
-        }
-        try Self.validatePathComponents(normFrom)
-        try Self.validatePathComponents(normTo)
-
-        // Already in destination
-        if normFrom == normTo {
-            throw FileOperationError.alreadyInDestination
-        }
-
-        // Cannot move into self or child folder
-        if normTo.hasPrefix(normFrom + "/") {
-            throw FileOperationError.cannotMoveIntoSelf
-        }
-
-        let itemName = String(normTo.split(separator: "/").last ?? "")
-
-        try await withWriteRetry(share: share, existingItemName: itemName) { mgr in
-            try await mgr.moveItem(atPath: normFrom, toPath: normTo)
-        }
     }
 
     private func performDisconnect() async {
@@ -603,7 +474,7 @@ public actor AMSMB2Client: SMBClientProtocol {
         return created
     }
 
-    private func ensureConnected(to share: String, forceReconnect: Bool) async throws -> any SMB2SessionProtocol {
+    func ensureConnected(to share: String, forceReconnect: Bool = false) async throws -> any SMB2SessionProtocol {
         let mgr = try getOrCreateManager()
         if forceReconnect || connectedShare != share {
             if forceReconnect {
@@ -640,137 +511,5 @@ public actor AMSMB2Client: SMBClientProtocol {
         // Allow up to 60 seconds to accommodate idle/sleeping mechanical hard drives spinning up.
         created.timeout = 60.0
         return AMSMB2SessionAdapter(manager: created)
-    }
-
-    /// Determines whether an error indicates a severed connection, dropped socket, or reset session.
-    private static func isConnectionResetError(_ error: Error) -> Bool {
-        if let posix = error as? POSIXError {
-            switch posix.code {
-            case .ECONNRESET, .ECONNABORTED, .ENOTCONN, .EPIPE, .ENETRESET, .ESHUTDOWN, .EHOSTDOWN, .EHOSTUNREACH, .ENETUNREACH:
-                return true
-            default:
-                break
-            }
-        }
-        let desc = error.localizedDescription.lowercased()
-        if desc.contains("connection reset") ||
-           desc.contains("broken pipe") ||
-           desc.contains("not connected") ||
-           desc.contains("status_connection_reset") ||
-           desc.contains("status_connection_disconnected") ||
-           desc.contains("status_network_name_deleted") ||
-           desc.contains("status_user_session_deleted") ||
-           desc.contains("0xc000020d") ||
-           desc.contains("0xc000020c") ||
-           desc.contains("0xc00000c9") ||
-           desc.contains("0xc0000203") {
-            return true
-        }
-        return false
-    }
-
-    /// Determines whether an SMB error is transient or caused by an idle drive spinning up,
-    /// so the operation should be retried with escalating backoff before giving up.
-    private func isSpinUpOrTransientError(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
-        if let smbError = error as? SMBError {
-            switch smbError {
-            case .timeout, .unreachable:
-                return true
-            case .badCredentials, .noShares, .shareNotFound:
-                return false
-            case .unknown(let desc):
-                let lower = desc.lowercased()
-                return Self.containsSpinUpKeyword(lower)
-            }
-        }
-        if let posix = error as? POSIXError {
-            switch posix.code {
-            case .ETIMEDOUT, .EIO, .EAGAIN, .EBUSY, .EINTR:
-                return true
-            case .EACCES, .EPERM, .EAUTH, .ENOENT:
-                return false
-            default:
-                break
-            }
-        }
-        if Self.isConnectionResetError(error) {
-            return true
-        }
-        let desc = error.localizedDescription.lowercased()
-        return Self.containsSpinUpKeyword(desc)
-    }
-
-    private static func containsSpinUpKeyword(_ desc: String) -> Bool {
-        if desc.contains("query directory failed") { return true }
-        if desc.contains("status_io_timeout") || desc.contains("0xc00000b5") || desc.contains("0x000000b5") { return true }
-        if desc.contains("status_device_not_ready") || desc.contains("0xc00000a3") || desc.contains("0x000000a3") { return true }
-        if desc.contains("status_device_busy") || desc.contains("0xc000009a") || desc.contains("0x0000009a") { return true }
-        if desc.contains("status_device_off_line") { return true }
-        if desc.contains("status_device_data_error") || desc.contains("0xc000009c") || desc.contains("0x0000009c") { return true }
-        if desc.contains("status_logical_disk_error") || desc.contains("0xc00000b7") { return true }
-        if desc.contains("timed out") || desc.contains("timeout") { return true }
-        if desc.contains("not ready") || desc.contains("busy") || desc.contains("spin") { return true }
-        if desc.contains("input/output error") || desc.contains("i/o error") { return true }
-        return false
-    }
-
-    /// Atomically publishes a finished download. `replaceItemAt` swaps an existing file in one step,
-    /// so concurrent readers never observe a partially written destination.
-    private static func installCompletedFile(from tempURL: URL, to destinationURL: URL) throws {
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            _ = try FileManager.default.replaceItemAt(
-                destinationURL,
-                withItemAt: tempURL,
-                backupItemName: nil,
-                options: []
-            )
-        } else {
-            try FileManager.default.moveItem(at: tempURL, to: destinationURL)
-        }
-    }
-
-    private func mapError(_ error: Error, share: String?) -> SMBError {
-        if let smbError = error as? SMBError {
-            return smbError
-        }
-        if let posix = error as? POSIXError {
-            switch posix.code {
-            case .EACCES, .EPERM, .EAUTH:
-                return .badCredentials
-            case .ETIMEDOUT:
-                return .timeout
-            case .ECONNREFUSED, .EHOSTUNREACH, .ENETUNREACH, .ENOTCONN, .EHOSTDOWN:
-                return .unreachable(server.host)
-            case .ENOENT:
-                if let share {
-                    return .shareNotFound(share)
-                }
-                return .unknown(posix.localizedDescription)
-            default:
-                return .unknown(posix.localizedDescription)
-            }
-        }
-        // Fallback heuristic: AMSMB2 surfaces some libsmb2 failures as plain `NSError`s with only a
-        // localized message, so classify by keyword. Order matters ("timed out" before generic "connect").
-        let desc = error.localizedDescription.lowercased()
-        if desc.contains("auth") || desc.contains("logon") || desc.contains("credential") || desc.contains("permission") {
-            return .badCredentials
-        }
-        if desc.contains("timed out") || desc.contains("timeout") || desc.contains("status_io_timeout") || desc.contains("0xc00000b5") {
-            return .timeout
-        }
-        if desc.contains("connect") || desc.contains("unreachable") || desc.contains("refused") || desc.contains("host") {
-            return .unreachable(server.host)
-        }
-        return .unknown(error.localizedDescription)
-    }
-
-    private static func normalizeRelativePath(_ path: String) -> String {
-        var trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if trimmed == "." {
-            trimmed = ""
-        }
-        return trimmed
     }
 }

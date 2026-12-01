@@ -887,10 +887,12 @@ struct FichierKitTests {
         let sizeDescPage = try await client.listDirectoryPage(
             share: "Media",
             path: "",
-            cursor: nil,
-            pageSize: 2,
-            sortBy: .size,
-            order: .descending
+            request: SMBDirectoryPageRequest(
+                cursor: nil,
+                pageSize: 2,
+                sortKey: .size,
+                sortOrder: .descending
+            )
         )
         #expect(sizeDescPage.items.map(\.id) == ["dir", "s1"])
         #expect(sizeDescPage.nextCursor == "2")
@@ -899,10 +901,12 @@ struct FichierKitTests {
         let invalidCursor = try await client.listDirectoryPage(
             share: "Media",
             path: "",
-            cursor: "invalid",
-            pageSize: 2,
-            sortBy: .name,
-            order: .ascending
+            request: SMBDirectoryPageRequest(
+                cursor: "invalid",
+                pageSize: 2,
+                sortKey: .name,
+                sortOrder: .ascending
+            )
         )
         #expect(invalidCursor.items.isEmpty)
         #expect(invalidCursor.nextCursor == nil)
@@ -910,10 +914,12 @@ struct FichierKitTests {
         let zeroPageSize = try await client.listDirectoryPage(
             share: "Media",
             path: "",
-            cursor: nil,
-            pageSize: 0,
-            sortBy: .name,
-            order: .ascending
+            request: SMBDirectoryPageRequest(
+                cursor: nil,
+                pageSize: 0,
+                sortKey: .name,
+                sortOrder: .ascending
+            )
         )
         #expect(zeroPageSize.items.isEmpty)
         #expect(zeroPageSize.nextCursor == nil)

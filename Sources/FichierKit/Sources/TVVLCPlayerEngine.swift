@@ -43,11 +43,11 @@ public final class TVVLCPlayerEngine: NSObject, PlayerEngine {
         }
     }
 
-    public private(set) var availableAudioTracks: [PlayerAudioTrack] = []
-    public private(set) var selectedAudioTrack: PlayerAudioTrack?
-    public private(set) var availableSubtitleTracks: [PlayerSubtitleTrack] = []
-    public private(set) var selectedSubtitleTrack: PlayerSubtitleTrack?
-    public private(set) var availableChapters: [PlayerChapter] = []
+    public internal(set) var availableAudioTracks: [PlayerAudioTrack] = []
+    public internal(set) var selectedAudioTrack: PlayerAudioTrack?
+    public internal(set) var availableSubtitleTracks: [PlayerSubtitleTrack] = []
+    public internal(set) var selectedSubtitleTrack: PlayerSubtitleTrack?
+    public internal(set) var availableChapters: [PlayerChapter] = []
 
     /// Normalized playback position in `0.0 ... 1.0`.
     public private(set) var playbackPosition: Double = 0
@@ -160,8 +160,8 @@ public final class TVVLCPlayerEngine: NSObject, PlayerEngine {
     #if canImport(VLCKit)
     public let mediaPlayer = VLCMediaPlayer()
     private var dialogProvider: VLCDialogProvider?
-    private var audioTrackByID: [String: VLCMediaPlayer.Track] = [:]
-    private var subtitleTrackByID: [String: VLCMediaPlayer.Track] = [:]
+    var audioTrackByID: [String: VLCMediaPlayer.Track] = [:]
+    var subtitleTrackByID: [String: VLCMediaPlayer.Track] = [:]
     #endif
 
     private var activeOptions: VLCPlaybackOptions?
@@ -170,9 +170,9 @@ public final class TVVLCPlayerEngine: NSObject, PlayerEngine {
     private var isMutedInternal: Bool = false
     private var playbackRateInternal: Float = 1.0
     private var pendingSeekSeconds: Double?
-    private var lastKnownAudioTrackCount: Int = -1
-    private var lastKnownSubtitleTrackCount: Int = -1
-    private var lastKnownChapterSignature: String = ""
+    var lastKnownAudioTrackCount: Int = -1
+    var lastKnownSubtitleTrackCount: Int = -1
+    var lastKnownChapterSignature: String = ""
     private var hasReportedTerminalFailure: Bool = false
     private var isExplicitStop: Bool = false
     private var didStartPlayback: Bool = false
@@ -527,125 +527,6 @@ public final class TVVLCPlayerEngine: NSObject, PlayerEngine {
         onChaptersChanged?()
         playbackState = .idle
     }
-
-    #if canImport(VLCKit)
-    private func refreshTracks() {
-        let vlcAudioTracks = mediaPlayer.audioTracks
-        var nextAudioTracks: [PlayerAudioTrack] = []
-        var nextAudioMap: [String: VLCMediaPlayer.Track] = [:]
-        var nextSelectedAudio: PlayerAudioTrack?
-
-        for (idx, vlcTrack) in vlcAudioTracks.enumerated() {
-            let rawName = vlcTrack.trackName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawDesc = (vlcTrack.trackDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title: String
-            if !rawName.isEmpty {
-                title = rawName
-            } else if !rawDesc.isEmpty {
-                title = rawDesc
-            } else {
-                title = String(localized: .playerFallbackAudioTrack(idx + 1))
-            }
-            let trackID = vlcTrack.trackId.isEmpty ? "vlc_audio_\(idx)" : vlcTrack.trackId
-            let track = PlayerAudioTrack(id: trackID, title: title, languageCode: vlcTrack.language)
-            nextAudioTracks.append(track)
-            nextAudioMap[trackID] = vlcTrack
-            if vlcTrack.isSelected && nextSelectedAudio == nil {
-                nextSelectedAudio = track
-            }
-        }
-
-        let vlcTextTracks = mediaPlayer.textTracks
-        var nextSubtitleTracks: [PlayerSubtitleTrack] = []
-        var nextSubtitleMap: [String: VLCMediaPlayer.Track] = [:]
-        var nextSelectedSubtitle: PlayerSubtitleTrack?
-
-        for (idx, vlcTrack) in vlcTextTracks.enumerated() {
-            let rawName = vlcTrack.trackName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawDesc = (vlcTrack.trackDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title: String
-            if !rawName.isEmpty {
-                title = rawName
-            } else if !rawDesc.isEmpty {
-                title = rawDesc
-            } else {
-                title = String(localized: .playerFallbackSubtitleTrack(idx + 1))
-            }
-            let trackID = vlcTrack.trackId.isEmpty ? "vlc_sub_\(idx)" : vlcTrack.trackId
-            let track = PlayerSubtitleTrack(id: trackID, title: title, languageCode: vlcTrack.language)
-            nextSubtitleTracks.append(track)
-            nextSubtitleMap[trackID] = vlcTrack
-            if vlcTrack.isSelected && nextSelectedSubtitle == nil {
-                nextSelectedSubtitle = track
-            }
-        }
-
-        lastKnownAudioTrackCount = vlcAudioTracks.count
-        lastKnownSubtitleTrackCount = vlcTextTracks.count
-
-        availableAudioTracks = nextAudioTracks
-        audioTrackByID = nextAudioMap
-        selectedAudioTrack = nextSelectedAudio
-
-        availableSubtitleTracks = nextSubtitleTracks
-        subtitleTrackByID = nextSubtitleMap
-        selectedSubtitleTrack = nextSelectedSubtitle
-
-        onTracksChanged?()
-    }
-
-    private func refreshChaptersIfNeeded() {
-        let titleCount = mediaPlayer.numberOfTitles
-        guard titleCount > 0 else {
-            if !availableChapters.isEmpty {
-                lastKnownChapterSignature = ""
-                availableChapters = []
-                onChaptersChanged?()
-            }
-            return
-        }
-
-        let rawTitleIndex = mediaPlayer.currentTitleIndex
-        let resolvedTitleIndex: Int32 = rawTitleIndex >= 0 ? rawTitleIndex : 0
-        let chapterCount = mediaPlayer.numberOfChapters(forTitle: resolvedTitleIndex)
-        let signature = "\(resolvedTitleIndex):\(chapterCount)"
-        guard signature != lastKnownChapterSignature else { return }
-        lastKnownChapterSignature = signature
-
-        guard chapterCount > 0 else {
-            if !availableChapters.isEmpty {
-                availableChapters = []
-                onChaptersChanged?()
-            }
-            return
-        }
-
-        let descriptions = mediaPlayer.chapterDescriptions(ofTitle: resolvedTitleIndex)
-        guard !descriptions.isEmpty else {
-            if !availableChapters.isEmpty {
-                availableChapters = []
-                onChaptersChanged?()
-            }
-            return
-        }
-
-        let nextChapters = descriptions.enumerated().map { idx, desc in
-            let startSec = max(0, Double(desc.timeOffset.intValue) / 1000.0)
-            let durSec = max(0, Double(desc.durationTime.intValue) / 1000.0)
-            let trimmed = (desc.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = trimmed.isEmpty ? String(localized: .playerFallbackChapter(idx + 1)) : trimmed
-            return PlayerChapter(
-                id: "vlc_ch_\(desc.titleIndex)_\(desc.chapterIndex)_\(idx)",
-                title: title,
-                startTime: startSec,
-                duration: durSec
-            )
-        }
-
-        availableChapters = nextChapters.sorted { $0.startTime < $1.startTime }
-        onChaptersChanged?()
-    }
-    #endif
 }
 
 #if canImport(VLCKit)
@@ -763,65 +644,15 @@ extension TVVLCPlayerEngine: VLCMediaPlayerDelegate {
 
             switch newState {
             case .playing:
-                self.didStartPlayback = true
-                self.didEmitPlaybackEnded = false
-                self.playbackState = .playing
-                // VLC resets rate, volume and mute when (re)starting playback, so re-apply the user's settings.
-                if self.playbackRate != 1.0 {
-                    self.mediaPlayer.rate = self.playbackRate
-                }
-                if let audio = self.mediaPlayer.audio {
-                    let targetVol = Int32(self.volumeInternal * 100.0)
-                    if audio.volume != targetVol {
-                        audio.volume = targetVol
-                    }
-                    if audio.isMuted != self.isMutedInternal {
-                        audio.isMuted = self.isMutedInternal
-                    }
-                }
-                if let media = self.mediaPlayer.media {
-                    let lenSeconds = Double(media.length.intValue) / 1000.0
-                    if lenSeconds.isFinite && !lenSeconds.isNaN && lenSeconds > 0 {
-                        self.duration = lenSeconds
-                    }
-                }
-                if let pending = self.pendingSeekSeconds, self.mediaPlayer.isSeekable || self.duration > 0 {
-                    self.pendingSeekSeconds = nil
-                    self.seek(to: pending)
-                }
-                self.refreshChaptersIfNeeded()
+                self.handlePlayingState()
             case .paused:
                 self.playbackState = .paused
             case .opening:
-                if self.mediaPlayer.isPlaying {
-                    self.didStartPlayback = true
-                    self.playbackState = .playing
-                } else if self.playbackState != .paused {
-                    self.playbackState = .buffering
-                }
+                self.handleOpeningState()
             case .error:
-                guard !self.hasReportedTerminalFailure else { return }
-                self.hasReportedTerminalFailure = true
-                self.didStartPlayback = false
-                let message = String(localized: .playerVlcPlaybackError)
-                self.playbackState = .failed(message)
-                self.onError?(NSError(
-                    domain: "TVVLCPlayerEngine",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: message]
-                ))
+                self.handleErrorState()
             case .stopped:
-                if case .failed = self.playbackState {
-                    return
-                }
-                if self.didStartPlayback && !self.isExplicitStop && !self.hasReportedTerminalFailure && !self.didEmitPlaybackEnded {
-                    self.didEmitPlaybackEnded = true
-                    self.didStartPlayback = false
-                    self.playbackState = .paused
-                    self.onPlaybackEnded?()
-                } else if self.playbackState != .loading {
-                    self.playbackState = .paused
-                }
+                self.handleStoppedState()
             case .stopping, .nothingSpecial:
                 break
             @unknown default:
@@ -830,6 +661,72 @@ extension TVVLCPlayerEngine: VLCMediaPlayerDelegate {
                     self.playbackState = .playing
                 }
             }
+        }
+    }
+
+    private func handlePlayingState() {
+        didStartPlayback = true
+        didEmitPlaybackEnded = false
+        playbackState = .playing
+        // VLC resets rate, volume and mute when (re)starting playback, so re-apply the user's settings.
+        if playbackRate != 1.0 {
+            mediaPlayer.rate = playbackRate
+        }
+        if let audio = mediaPlayer.audio {
+            let targetVol = Int32(volumeInternal * 100.0)
+            if audio.volume != targetVol {
+                audio.volume = targetVol
+            }
+            if audio.isMuted != isMutedInternal {
+                audio.isMuted = isMutedInternal
+            }
+        }
+        if let media = mediaPlayer.media {
+            let lenSeconds = Double(media.length.intValue) / 1000.0
+            if lenSeconds.isFinite && !lenSeconds.isNaN && lenSeconds > 0 {
+                duration = lenSeconds
+            }
+        }
+        if let pending = pendingSeekSeconds, mediaPlayer.isSeekable || duration > 0 {
+            pendingSeekSeconds = nil
+            seek(to: pending)
+        }
+        refreshChaptersIfNeeded()
+    }
+
+    private func handleOpeningState() {
+        if mediaPlayer.isPlaying {
+            didStartPlayback = true
+            playbackState = .playing
+        } else if playbackState != .paused {
+            playbackState = .buffering
+        }
+    }
+
+    private func handleErrorState() {
+        guard !hasReportedTerminalFailure else { return }
+        hasReportedTerminalFailure = true
+        didStartPlayback = false
+        let message = String(localized: .playerVlcPlaybackError)
+        playbackState = .failed(message)
+        onError?(NSError(
+            domain: "TVVLCPlayerEngine",
+            code: -2,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        ))
+    }
+
+    private func handleStoppedState() {
+        if case .failed = playbackState {
+            return
+        }
+        if didStartPlayback && !isExplicitStop && !hasReportedTerminalFailure && !didEmitPlaybackEnded {
+            didEmitPlaybackEnded = true
+            didStartPlayback = false
+            playbackState = .paused
+            onPlaybackEnded?()
+        } else if playbackState != .loading {
+            playbackState = .paused
         }
     }
 }
@@ -860,6 +757,7 @@ extension TVVLCPlayerEngine: VLCCustomDialogRendererProtocol {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     public nonisolated func showQuestion(
         withTitle title: String,
         message: String,
@@ -875,6 +773,7 @@ extension TVVLCPlayerEngine: VLCCustomDialogRendererProtocol {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     public nonisolated func showProgress(
         withTitle title: String,
         message: String,

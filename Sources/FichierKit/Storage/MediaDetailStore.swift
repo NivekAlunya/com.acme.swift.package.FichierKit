@@ -22,7 +22,7 @@ import Photos
 /// descriptors (video duration, image frame dimensions, and PDF page counts) for list and grid cells.
 @Observable
 @MainActor
-public final class MediaDetailStore: Sendable {
+public final class MediaDetailStore {
     /// Shared singleton instance.
     public static let shared = MediaDetailStore()
 
@@ -288,7 +288,7 @@ public final class MediaDetailStore: Sendable {
                     }
                     return nil
                 }
-                let first = await group.next() ?? nil
+                let first = (await group.next()).flatMap { $0 }
                 group.cancelAll()
                 return first
             }

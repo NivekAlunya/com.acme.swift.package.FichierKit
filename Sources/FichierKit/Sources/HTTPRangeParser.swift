@@ -29,21 +29,23 @@ public enum HTTPRangeParser: Sendable {
 
         let startStr = bounds[0].trimmingCharacters(in: .whitespaces)
         let endStr = bounds[1].trimmingCharacters(in: .whitespaces)
+        return resolveBounds(startStr: startStr, endStr: endStr, totalSize: totalSize)
+    }
 
+    private static func resolveBounds(
+        startStr: String,
+        endStr: String,
+        totalSize: Int64
+    ) -> (start: Int64, end: Int64)? {
         if startStr.isEmpty {
             guard let suffixLength = Int64(endStr), suffixLength > 0 else { return nil }
-            let start = max(0, totalSize - suffixLength)
-            let end = totalSize - 1
-            return (start, end)
-        } else if endStr.isEmpty {
-            guard let start = Int64(startStr), start >= 0, start < totalSize else { return nil }
-            let end = totalSize - 1
-            return (start, end)
-        } else {
-            guard let start = Int64(startStr), let endVal = Int64(endStr) else { return nil }
-            guard start >= 0, start < totalSize, endVal >= start else { return nil }
-            let end = min(endVal, totalSize - 1)
-            return (start, end)
+            return (max(0, totalSize - suffixLength), totalSize - 1)
         }
+        guard let start = Int64(startStr), start >= 0, start < totalSize else { return nil }
+        if endStr.isEmpty {
+            return (start, totalSize - 1)
+        }
+        guard let endVal = Int64(endStr), endVal >= start else { return nil }
+        return (start, min(endVal, totalSize - 1))
     }
 }

@@ -168,17 +168,13 @@ public final class PhotosMediaSource: MediaSource, Sendable {
         let isAscending = sortOrder == .ascending
 
         if sortKey == .date {
-            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: isAscending)]
-            let fetchResult = PHAsset.fetchAssets(in: collection, options: options)
-            let totalCount = fetchResult.count
-            let startIndex = page * pageSize
-            guard startIndex < totalCount else { return [] }
-            let endIndex = min(startIndex + pageSize, totalCount)
-
-            return (startIndex..<endIndex).map { index in
-                let asset = fetchResult.object(at: index)
-                return makeMediaSourceItem(for: asset, fileName: Self.resolveAssetFileName(asset))
-            }
+            return fetchDateSortedAssets(
+                in: collection,
+                options: options,
+                page: page,
+                pageSize: pageSize,
+                isAscending: isAscending
+            )
         }
 
         // PhotoKit in-memory sort for name, kind, resolution, duration
@@ -193,65 +189,7 @@ public final class PhotosMediaSource: MediaSource, Sendable {
             namedAssets.append((asset, Self.resolveAssetFileName(asset)))
         }
 
-        func breakTieByNameThenID(
-            _ lhs: (asset: PHAsset, fileName: String),
-            _ rhs: (asset: PHAsset, fileName: String)
-        ) -> Bool {
-            let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
-            if cmp == .orderedSame {
-                return lhs.asset.localIdentifier < rhs.asset.localIdentifier
-            }
-            return cmp == .orderedAscending
-        }
-
-        namedAssets.sort { lhs, rhs in
-            switch sortKey {
-            case .name:
-                let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
-                if cmp == .orderedSame {
-                    return isAscending
-                        ? lhs.asset.localIdentifier < rhs.asset.localIdentifier
-                        : lhs.asset.localIdentifier > rhs.asset.localIdentifier
-                }
-                return isAscending ? cmp == .orderedAscending : cmp == .orderedDescending
-            case .kind:
-                let lKind = lhs.asset.mediaType == .image ? 0 : 1
-                let rKind = rhs.asset.mediaType == .image ? 0 : 1
-                if lKind != rKind {
-                    return isAscending ? lKind < rKind : lKind > rKind
-                }
-                return breakTieByNameThenID(lhs, rhs)
-            case .resolution:
-                let (lMult, lOverflow) = lhs.asset.pixelWidth.multipliedReportingOverflow(by: lhs.asset.pixelHeight)
-                let (rMult, rOverflow) = rhs.asset.pixelWidth.multipliedReportingOverflow(by: rhs.asset.pixelHeight)
-                let lRes = lOverflow ? 0 : lMult
-                let rRes = rOverflow ? 0 : rMult
-                if lRes <= 0 && rRes <= 0 {
-                    return breakTieByNameThenID(lhs, rhs)
-                }
-                if lRes <= 0 { return false }
-                if rRes <= 0 { return true }
-                if lRes != rRes {
-                    return isAscending ? lRes < rRes : lRes > rRes
-                }
-                return breakTieByNameThenID(lhs, rhs)
-            case .duration:
-                let lDur = lhs.asset.duration
-                let rDur = rhs.asset.duration
-                if lDur <= 0 && rDur <= 0 {
-                    return breakTieByNameThenID(lhs, rhs)
-                }
-                if lDur <= 0 { return false }
-                if rDur <= 0 { return true }
-                if lDur != rDur {
-                    return isAscending ? lDur < rDur : lDur > rDur
-                }
-                return breakTieByNameThenID(lhs, rhs)
-            default:
-                let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
-                return isAscending ? cmp == .orderedAscending : cmp == .orderedDescending
-            }
-        }
+        sortNamedAssets(&namedAssets, sortBy: sortKey, isAscending: isAscending)
 
         let startIndex = page * pageSize
         guard startIndex < namedAssets.count else { return [] }
@@ -260,6 +198,96 @@ public final class PhotosMediaSource: MediaSource, Sendable {
         return namedAssets[startIndex..<endIndex].map { entry in
             makeMediaSourceItem(for: entry.asset, fileName: entry.fileName)
         }
+    }
+
+    private func fetchDateSortedAssets(
+        in collection: PHAssetCollection,
+        options: PHFetchOptions,
+        page: Int,
+        pageSize: Int,
+        isAscending: Bool
+    ) -> [MediaSourceItem] {
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: isAscending)]
+        let fetchResult = PHAsset.fetchAssets(in: collection, options: options)
+        let totalCount = fetchResult.count
+        let startIndex = page * pageSize
+        guard startIndex < totalCount else { return [] }
+        let endIndex = min(startIndex + pageSize, totalCount)
+
+        return (startIndex..<endIndex).map { index in
+            let asset = fetchResult.object(at: index)
+            return makeMediaSourceItem(for: asset, fileName: Self.resolveAssetFileName(asset))
+        }
+    }
+
+    private func sortNamedAssets(
+        _ namedAssets: inout [(asset: PHAsset, fileName: String)],
+        sortBy sortKey: MediaSortKey,
+        isAscending: Bool
+    ) {
+        namedAssets.sort { lhs, rhs in
+            Self.areNamedAssetsOrdered(lhs, rhs, sortBy: sortKey, isAscending: isAscending)
+        }
+    }
+
+    private static func areNamedAssetsOrdered(
+        _ lhs: (asset: PHAsset, fileName: String),
+        _ rhs: (asset: PHAsset, fileName: String),
+        sortBy sortKey: MediaSortKey,
+        isAscending: Bool
+    ) -> Bool {
+        switch sortKey {
+        case .name:
+            let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
+            if cmp == .orderedSame {
+                return isAscending
+                    ? lhs.asset.localIdentifier < rhs.asset.localIdentifier
+                    : lhs.asset.localIdentifier > rhs.asset.localIdentifier
+            }
+            return isAscending ? cmp == .orderedAscending : cmp == .orderedDescending
+        case .kind:
+            let lKind = lhs.asset.mediaType == .image ? 0 : 1
+            let rKind = rhs.asset.mediaType == .image ? 0 : 1
+            if lKind != rKind {
+                return isAscending ? lKind < rKind : lKind > rKind
+            }
+            return breakTieByNameThenID(lhs, rhs)
+        case .resolution:
+            let (lMult, lOverflow) = lhs.asset.pixelWidth.multipliedReportingOverflow(by: lhs.asset.pixelHeight)
+            let (rMult, rOverflow) = rhs.asset.pixelWidth.multipliedReportingOverflow(by: rhs.asset.pixelHeight)
+            let lRes = lOverflow ? 0 : lMult
+            let rRes = rOverflow ? 0 : rMult
+            return comparePositiveMetric(lRes, rRes, isAscending: isAscending) ?? breakTieByNameThenID(lhs, rhs)
+        case .duration:
+            return comparePositiveMetric(lhs.asset.duration, rhs.asset.duration, isAscending: isAscending)
+                ?? breakTieByNameThenID(lhs, rhs)
+        default:
+            let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
+            return isAscending ? cmp == .orderedAscending : cmp == .orderedDescending
+        }
+    }
+
+    private static func breakTieByNameThenID(
+        _ lhs: (asset: PHAsset, fileName: String),
+        _ rhs: (asset: PHAsset, fileName: String)
+    ) -> Bool {
+        let cmp = lhs.fileName.localizedStandardCompare(rhs.fileName)
+        if cmp == .orderedSame {
+            return lhs.asset.localIdentifier < rhs.asset.localIdentifier
+        }
+        return cmp == .orderedAscending
+    }
+
+    private static func comparePositiveMetric<T: Comparable & Numeric>(
+        _ lhsValue: T,
+        _ rhsValue: T,
+        isAscending: Bool
+    ) -> Bool? {
+        if lhsValue <= 0 && rhsValue <= 0 { return nil }
+        if lhsValue <= 0 { return false }
+        if rhsValue <= 0 { return true }
+        if lhsValue == rhsValue { return nil }
+        return isAscending ? lhsValue < rhsValue : lhsValue > rhsValue
     }
 
     private func makeMediaSourceItem(for asset: PHAsset, fileName: String) -> MediaSourceItem {

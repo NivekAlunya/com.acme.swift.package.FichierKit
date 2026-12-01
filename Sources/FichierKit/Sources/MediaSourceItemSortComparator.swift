@@ -42,88 +42,81 @@ public enum MediaSourceItemSortComparator: Sendable {
         detailResolver: ((String) -> (resolution: Int?, duration: Double?))? = nil
     ) -> Bool {
         let nameCompare = lhs.name.localizedStandardCompare(rhs.name)
+        let context = ItemComparisonContext(lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder)
         switch sortKey {
         case .name:
-            if nameCompare == .orderedSame {
-                return sortOrder == .ascending ? lhs.id < rhs.id : lhs.id > rhs.id
-            }
-            return sortOrder == .ascending ? nameCompare == .orderedAscending : nameCompare == .orderedDescending
+            return compareName(lhs, rhs, nameCompare: nameCompare, order: sortOrder)
         case .date:
             let lDate = lhs.modifiedDate ?? .distantPast
             let rDate = rhs.modifiedDate ?? .distantPast
-            if lDate == rDate {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            return sortOrder == .ascending ? lDate < rDate : lDate > rDate
+            return compareValues(lDate, rDate, context: context, tieOrder: .ascending)
         case .size:
-            if lhs.size == rhs.size {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            return sortOrder == .ascending ? lhs.size < rhs.size : lhs.size > rhs.size
+            return compareValues(lhs.size, rhs.size, context: context, tieOrder: .ascending)
         case .type:
-            let lExt = (lhs.name as NSString).pathExtension
-            let rExt = (rhs.name as NSString).pathExtension
-            let extCompare = lExt.localizedStandardCompare(rExt)
-            if extCompare == .orderedSame {
-                if nameCompare == .orderedSame {
-                    return sortOrder == .ascending ? lhs.id < rhs.id : lhs.id > rhs.id
-                }
-                return sortOrder == .ascending ? nameCompare == .orderedAscending : nameCompare == .orderedDescending
-            }
-            return sortOrder == .ascending ? extCompare == .orderedAscending : extCompare == .orderedDescending
+            return compareType(lhs, rhs, nameCompare: nameCompare, order: sortOrder)
         case .kind:
-            let lRank = kindRank(for: lhs)
-            let rRank = kindRank(for: rhs)
-            if lRank == rRank {
-                if nameCompare == .orderedSame {
-                    return sortOrder == .ascending ? lhs.id < rhs.id : lhs.id > rhs.id
-                }
-                return sortOrder == .ascending ? nameCompare == .orderedAscending : nameCompare == .orderedDescending
-            }
-            return sortOrder == .ascending ? lRank < rRank : lRank > rRank
+            return compareValues(kindRank(for: lhs), kindRank(for: rhs), context: context, tieOrder: sortOrder)
         case .resolution:
-            let lRes = detailResolver?(lhs.id).resolution ?? 0
-            let rRes = detailResolver?(rhs.id).resolution ?? 0
-            if lRes <= 0 && rRes <= 0 {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            if lRes <= 0 { return false }
-            if rRes <= 0 { return true }
-            if lRes == rRes {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            return sortOrder == .ascending ? lRes < rRes : lRes > rRes
+            let lRes = Double(detailResolver?(lhs.id).resolution ?? 0)
+            let rRes = Double(detailResolver?(rhs.id).resolution ?? 0)
+            return comparePositiveMetric(lRes, rRes, context: context)
         case .duration:
             let lDur = detailResolver?(lhs.id).duration ?? 0
             let rDur = detailResolver?(rhs.id).duration ?? 0
-            if lDur <= 0 && rDur <= 0 {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            if lDur <= 0 { return false }
-            if rDur <= 0 { return true }
-            if lDur == rDur {
-                if nameCompare == .orderedSame {
-                    return lhs.id < rhs.id
-                }
-                return nameCompare == .orderedAscending
-            }
-            return sortOrder == .ascending ? lDur < rDur : lDur > rDur
+            return comparePositiveMetric(lDur, rDur, context: context)
         }
+    }
+
+    private static func compareName(
+        _ lhs: MediaSourceItem,
+        _ rhs: MediaSourceItem,
+        nameCompare: ComparisonResult,
+        order: MediaSortOrder
+    ) -> Bool {
+        if nameCompare == .orderedSame {
+            return order == .ascending ? lhs.id < rhs.id : lhs.id > rhs.id
+        }
+        return order == .ascending ? nameCompare == .orderedAscending : nameCompare == .orderedDescending
+    }
+
+    private static func compareValues<T: Comparable>(
+        _ lVal: T,
+        _ rVal: T,
+        context: ItemComparisonContext,
+        tieOrder: MediaSortOrder
+    ) -> Bool {
+        if lVal == rVal {
+            return compareName(context.lhs, context.rhs, nameCompare: context.nameCompare, order: tieOrder)
+        }
+        return context.order == .ascending ? lVal < rVal : lVal > rVal
+    }
+
+    private static func compareType(
+        _ lhs: MediaSourceItem,
+        _ rhs: MediaSourceItem,
+        nameCompare: ComparisonResult,
+        order: MediaSortOrder
+    ) -> Bool {
+        let lExt = (lhs.name as NSString).pathExtension
+        let rExt = (rhs.name as NSString).pathExtension
+        let extCompare = lExt.localizedStandardCompare(rExt)
+        if extCompare == .orderedSame {
+            return compareName(lhs, rhs, nameCompare: nameCompare, order: order)
+        }
+        return order == .ascending ? extCompare == .orderedAscending : extCompare == .orderedDescending
+    }
+
+    private static func comparePositiveMetric(
+        _ lVal: Double,
+        _ rVal: Double,
+        context: ItemComparisonContext
+    ) -> Bool {
+        if lVal <= 0 && rVal <= 0 {
+            return compareName(context.lhs, context.rhs, nameCompare: context.nameCompare, order: .ascending)
+        }
+        if lVal <= 0 { return false }
+        if rVal <= 0 { return true }
+        return compareValues(lVal, rVal, context: context, tieOrder: .ascending)
     }
 
     /// Numerical kind rank for grouping media by category:
