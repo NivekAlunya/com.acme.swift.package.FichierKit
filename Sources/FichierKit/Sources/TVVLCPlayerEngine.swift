@@ -876,6 +876,7 @@ extension TVVLCPlayerEngine: VLCCustomDialogRendererProtocol {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     public nonisolated func showQuestion(
         withTitle title: String,
         message: String,
@@ -891,6 +892,7 @@ extension TVVLCPlayerEngine: VLCCustomDialogRendererProtocol {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     public nonisolated func showProgress(
         withTitle title: String,
         message: String,

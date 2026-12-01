@@ -58,19 +58,13 @@ public actor AMSMB2Client: SMBClientProtocol {
     public func listDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try await operationLimiter.withPermit {
             try await self.performListDirectoryPage(
                 share: share,
                 path: path,
-                cursor: cursor,
-                pageSize: pageSize,
-                sortBy: sortKey,
-                order: sortOrder
+                request: request
             )
         }
     }
@@ -211,19 +205,16 @@ public actor AMSMB2Client: SMBClientProtocol {
     private func performListDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try Task.checkCancellation()
-        guard pageSize > 0 else {
+        guard request.pageSize > 0 else {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
         }
 
         let normalizedPath = Self.normalizeRelativePath(path)
         let offset: Int
-        if let cursor {
+        if let cursor = request.cursor {
             guard let parsedOffset = Int(cursor), parsedOffset >= 0 else {
                 return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
             }
@@ -235,11 +226,11 @@ public actor AMSMB2Client: SMBClientProtocol {
 
         let sortedItems: [MediaSourceItem]
         if let snapshot = directorySnapshot,
-           cursor != nil,
+           request.cursor != nil,
            snapshot.share == share,
            snapshot.normalizedPath == normalizedPath,
-           snapshot.sortKey == sortKey,
-           snapshot.sortOrder == sortOrder {
+           snapshot.sortKey == request.sortKey,
+           snapshot.sortOrder == request.sortOrder {
             sortedItems = snapshot.items
         } else {
             directorySnapshot = nil
@@ -247,8 +238,8 @@ public actor AMSMB2Client: SMBClientProtocol {
             try Task.checkCancellation()
             sortedItems = MediaSourceItemSortComparator.sortFoldersFirst(
                 mapped,
-                sortBy: sortKey,
-                order: sortOrder
+                sortBy: request.sortKey,
+                order: request.sortOrder
             )
         }
 
@@ -257,14 +248,14 @@ public actor AMSMB2Client: SMBClientProtocol {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: sortedItems.count)
         }
 
-        let endIndex = min(offset + pageSize, sortedItems.count)
+        let endIndex = min(offset + request.pageSize, sortedItems.count)
         let hasMore = endIndex < sortedItems.count
         if hasMore {
             directorySnapshot = AMSMB2DirectorySnapshot(
                 share: share,
                 normalizedPath: normalizedPath,
-                sortKey: sortKey,
-                sortOrder: sortOrder,
+                sortKey: request.sortKey,
+                sortOrder: request.sortOrder,
                 items: sortedItems
             )
         } else {
@@ -395,29 +386,25 @@ public actor AMSMB2Client: SMBClientProtocol {
             let tempURL = directoryURL.appendingPathComponent(
                 "\(localURL.lastPathComponent).\(UUID().uuidString).part"
             )
-            try await performSingleDownloadAttempt(
+            let attempt = AMSMB2DownloadAttempt(
                 share: share,
                 normalizedPath: normalizedPath,
                 tempURL: tempURL,
                 destinationURL: localURL,
-                forceReconnect: forceReconnect,
-                progress: progress
+                forceReconnect: forceReconnect
             )
+            try await performSingleDownloadAttempt(attempt, progress: progress)
         }
     }
 
     private func performSingleDownloadAttempt(
-        share: String,
-        normalizedPath: String,
-        tempURL: URL,
-        destinationURL: URL,
-        forceReconnect: Bool,
+        _ attempt: AMSMB2DownloadAttempt,
         progress: (@Sendable (Int64, Int64) -> Bool)?
     ) async throws {
         var shouldCleanupTempFile = true
         defer {
             if shouldCleanupTempFile {
-                try? FileManager.default.removeItem(at: tempURL)
+                try? FileManager.default.removeItem(at: attempt.tempURL)
             }
         }
 
@@ -425,11 +412,11 @@ public actor AMSMB2Client: SMBClientProtocol {
         // generic error. This flag records that *we* requested the abort so it can be reported as
         // `CancellationError` instead of a retryable network failure. `Mutex` guards cross-thread access.
         let cancelledByProgress = Mutex(false)
-        let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
+        let mgr = try await ensureConnected(to: attempt.share, forceReconnect: attempt.forceReconnect)
         try Task.checkCancellation()
 
         do {
-            try await mgr.downloadItem(atPath: normalizedPath, to: tempURL) { bytes, total in
+            try await mgr.downloadItem(atPath: attempt.normalizedPath, to: attempt.tempURL) { bytes, total in
                 if Task.isCancelled {
                     cancelledByProgress.withLock { $0 = true }
                     return false
@@ -451,7 +438,7 @@ public actor AMSMB2Client: SMBClientProtocol {
             throw CancellationError()
         }
 
-        try Self.installCompletedFile(from: tempURL, to: destinationURL)
+        try Self.installCompletedFile(from: attempt.tempURL, to: attempt.destinationURL)
         shouldCleanupTempFile = false
     }
 

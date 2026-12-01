@@ -42,27 +42,28 @@ public enum MediaSourceItemSortComparator: Sendable {
         detailResolver: ((String) -> (resolution: Int?, duration: Double?))? = nil
     ) -> Bool {
         let nameCompare = lhs.name.localizedStandardCompare(rhs.name)
+        let context = ItemComparisonContext(lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder)
         switch sortKey {
         case .name:
             return compareName(lhs, rhs, nameCompare: nameCompare, order: sortOrder)
         case .date:
             let lDate = lhs.modifiedDate ?? .distantPast
             let rDate = rhs.modifiedDate ?? .distantPast
-            return compareValues(lDate, rDate, lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder, tieOrder: .ascending)
+            return compareValues(lDate, rDate, context: context, tieOrder: .ascending)
         case .size:
-            return compareValues(lhs.size, rhs.size, lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder, tieOrder: .ascending)
+            return compareValues(lhs.size, rhs.size, context: context, tieOrder: .ascending)
         case .type:
             return compareType(lhs, rhs, nameCompare: nameCompare, order: sortOrder)
         case .kind:
-            return compareValues(kindRank(for: lhs), kindRank(for: rhs), lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder, tieOrder: sortOrder)
+            return compareValues(kindRank(for: lhs), kindRank(for: rhs), context: context, tieOrder: sortOrder)
         case .resolution:
             let lRes = Double(detailResolver?(lhs.id).resolution ?? 0)
             let rRes = Double(detailResolver?(rhs.id).resolution ?? 0)
-            return comparePositiveMetric(lRes, rRes, lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder)
+            return comparePositiveMetric(lRes, rRes, context: context)
         case .duration:
             let lDur = detailResolver?(lhs.id).duration ?? 0
             let rDur = detailResolver?(rhs.id).duration ?? 0
-            return comparePositiveMetric(lDur, rDur, lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: sortOrder)
+            return comparePositiveMetric(lDur, rDur, context: context)
         }
     }
 
@@ -81,16 +82,13 @@ public enum MediaSourceItemSortComparator: Sendable {
     private static func compareValues<T: Comparable>(
         _ lVal: T,
         _ rVal: T,
-        lhs: MediaSourceItem,
-        rhs: MediaSourceItem,
-        nameCompare: ComparisonResult,
-        order: MediaSortOrder,
+        context: ItemComparisonContext,
         tieOrder: MediaSortOrder
     ) -> Bool {
         if lVal == rVal {
-            return compareName(lhs, rhs, nameCompare: nameCompare, order: tieOrder)
+            return compareName(context.lhs, context.rhs, nameCompare: context.nameCompare, order: tieOrder)
         }
-        return order == .ascending ? lVal < rVal : lVal > rVal
+        return context.order == .ascending ? lVal < rVal : lVal > rVal
     }
 
     private static func compareType(
@@ -111,17 +109,14 @@ public enum MediaSourceItemSortComparator: Sendable {
     private static func comparePositiveMetric(
         _ lVal: Double,
         _ rVal: Double,
-        lhs: MediaSourceItem,
-        rhs: MediaSourceItem,
-        nameCompare: ComparisonResult,
-        order: MediaSortOrder
+        context: ItemComparisonContext
     ) -> Bool {
         if lVal <= 0 && rVal <= 0 {
-            return compareName(lhs, rhs, nameCompare: nameCompare, order: .ascending)
+            return compareName(context.lhs, context.rhs, nameCompare: context.nameCompare, order: .ascending)
         }
         if lVal <= 0 { return false }
         if rVal <= 0 { return true }
-        return compareValues(lVal, rVal, lhs: lhs, rhs: rhs, nameCompare: nameCompare, order: order, tieOrder: .ascending)
+        return compareValues(lVal, rVal, context: context, tieOrder: .ascending)
     }
 
     /// Numerical kind rank for grouping media by category:

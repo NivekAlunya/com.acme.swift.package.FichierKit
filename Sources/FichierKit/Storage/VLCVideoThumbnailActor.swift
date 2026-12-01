@@ -46,14 +46,14 @@ public actor VLCVideoThumbnailActor {
 
         return try? await limiter.withPermit {
             guard !Task.isCancelled else { return nil }
-            return await self.runSerializedSession(
-                url: url,
+            let config = VLCThumbnailSessionConfig(
                 maxDimension: maxDimension,
                 snapshotPosition: snapshotPosition,
                 timeoutSeconds: timeoutSeconds,
                 snapshotTimeSeconds: snapshotTimeSeconds,
                 options: options
             )
+            return await self.runSerializedSession(url: url, config: config)
         }
         #else
         return nil
@@ -62,11 +62,7 @@ public actor VLCVideoThumbnailActor {
 
     private func runSerializedSession(
         url: URL,
-        maxDimension: CGFloat,
-        snapshotPosition: Float,
-        timeoutSeconds: Double,
-        snapshotTimeSeconds: Double?,
-        options: VLCPlaybackOptions?
+        config: VLCThumbnailSessionConfig
     ) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
 
@@ -91,15 +87,15 @@ public actor VLCVideoThumbnailActor {
                     guard !Task.isCancelled else { return }
                     await session.start(
                         with: url,
-                        maxDimension: maxDimension,
-                        snapshotPosition: snapshotPosition,
-                        snapshotTimeSeconds: snapshotTimeSeconds,
-                        options: options
+                        maxDimension: config.maxDimension,
+                        snapshotPosition: config.snapshotPosition,
+                        snapshotTimeSeconds: config.snapshotTimeSeconds,
+                        options: config.options
                     )
                 }
 
                 let watchdog = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(timeoutSeconds))
+                    try? await Task.sleep(for: .seconds(config.timeoutSeconds))
                     await self?.cancelSession(id: sessionID, image: nil)
                 }
                 self.watchdogTasks[sessionID] = watchdog

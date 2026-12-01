@@ -174,10 +174,12 @@ public final class SharesMediaSource: MediaSource, Sendable {
         let rawPage = try await client.listDirectoryPage(
             share: shareName,
             path: relativePath,
-            cursor: cursor,
-            pageSize: pageSize,
-            sortBy: sortKey,
-            order: sortOrder
+            request: SMBDirectoryPageRequest(
+                cursor: cursor,
+                pageSize: pageSize,
+                sortKey: sortKey,
+                sortOrder: sortOrder
+            )
         )
         try Task.checkCancellation()
 

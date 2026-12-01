@@ -52,29 +52,26 @@ actor PagedMockSMBClient: SMBClientProtocol {
     func listDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request pageRequest: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try Task.checkCancellation()
         let request = PageRequest(
             share: share,
             path: path,
-            cursor: cursor,
-            pageSize: pageSize,
-            sortKey: sortKey,
-            sortOrder: sortOrder
+            cursor: pageRequest.cursor,
+            pageSize: pageRequest.pageSize,
+            sortKey: pageRequest.sortKey,
+            sortOrder: pageRequest.sortOrder
         )
         requestedPages.append(request)
         let callIndex = requestedPages.count
         if let onPageRequest {
             try await onPageRequest(callIndex, request)
         }
-        guard pageSize > 0 else {
+        guard pageRequest.pageSize > 0 else {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
         }
-        let lookupKey = cursor ?? Self.initialCursorKey
+        let lookupKey = pageRequest.cursor ?? Self.initialCursorKey
         return pagesByCursor[lookupKey] ?? SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
     }
 

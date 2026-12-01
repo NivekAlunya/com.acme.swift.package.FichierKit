@@ -24,10 +24,7 @@ public protocol SMBClientProtocol: Sendable {
     func listDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage
 
     /// Reads file contents (or a bounded byte prefix when `maxBytes` is specified).
@@ -76,18 +73,15 @@ public extension SMBClientProtocol {
     func listDirectoryPage(
         share: String,
         path: String,
-        cursor: String?,
-        pageSize: Int,
-        sortBy sortKey: MediaSortKey,
-        order sortOrder: MediaSortOrder
+        request: SMBDirectoryPageRequest
     ) async throws -> SMBDirectoryPage {
         try Task.checkCancellation()
-        guard pageSize > 0 else {
+        guard request.pageSize > 0 else {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
         }
 
         let offset: Int
-        if let cursor {
+        if let cursor = request.cursor {
             guard let parsedOffset = Int(cursor), parsedOffset >= 0 else {
                 return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: nil)
             }
@@ -101,14 +95,14 @@ public extension SMBClientProtocol {
 
         let sorted = MediaSourceItemSortComparator.sortFoldersFirst(
             allItems,
-            sortBy: sortKey,
-            order: sortOrder
+            sortBy: request.sortKey,
+            order: request.sortOrder
         )
         guard offset < sorted.count else {
             return SMBDirectoryPage(items: [], nextCursor: nil, totalCount: sorted.count)
         }
 
-        let endIndex = min(offset + pageSize, sorted.count)
+        let endIndex = min(offset + request.pageSize, sorted.count)
         let slice = Array(sorted[offset..<endIndex])
         let nextCursor = endIndex < sorted.count ? String(endIndex) : nil
         return SMBDirectoryPage(items: slice, nextCursor: nextCursor, totalCount: sorted.count)
