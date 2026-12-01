@@ -80,4 +80,75 @@ struct FichierThemeTests {
         _ = FichierTheme.atmosphericBackground
         _ = Text("Preview").fichierAtmosphericBackground()
     }
+
+    #if canImport(UIKit)
+    @Test("All theme skins resolve distinct semantic colors for light and dark schemes")
+    func allSkinsResolveDistinctLightAndDarkColors() {
+        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+
+        for skin in FichierThemeSkin.allCases {
+            let lightPalette = skin.palette(for: .light)
+            let darkPalette = skin.palette(for: .dark)
+
+            let lightAccent = UIColor(lightPalette.accent).resolvedColor(with: lightTraits)
+            let lightSecondary = UIColor(lightPalette.secondaryAccent).resolvedColor(with: lightTraits)
+            let lightTertiary = UIColor(lightPalette.tertiaryAccent).resolvedColor(with: lightTraits)
+
+            let darkAccent = UIColor(darkPalette.accent).resolvedColor(with: darkTraits)
+            let darkSecondary = UIColor(darkPalette.secondaryAccent).resolvedColor(with: darkTraits)
+            let darkTertiary = UIColor(darkPalette.tertiaryAccent).resolvedColor(with: darkTraits)
+
+            #expect(lightAccent != lightSecondary)
+            #expect(lightAccent != lightTertiary)
+            #expect(darkAccent != darkSecondary)
+            #expect(darkAccent != darkTertiary)
+        }
+
+        for adaptivePreset in [FichierThemePalette.classic, .matrix] {
+            let lightAccent = UIColor(adaptivePreset.accent).resolvedColor(with: lightTraits)
+            let darkAccent = UIColor(adaptivePreset.accent).resolvedColor(with: darkTraits)
+            #expect(lightAccent != darkAccent)
+        }
+    }
+    #endif
+
+    @Test("FichierThemeStore persists selected skin and appearance mode")
+    @MainActor
+    func themeStorePersistsSelections() throws {
+        let suiteName = "FichierThemeTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = FichierThemeStore(userDefaults: defaults)
+        #expect(store.skin == .classic)
+        #expect(store.appearanceMode == .system)
+
+        store.skin = .matrix
+        store.appearanceMode = .light
+
+        let reloaded = FichierThemeStore(userDefaults: defaults)
+        #expect(reloaded.skin == .matrix)
+        #expect(reloaded.appearanceMode == .light)
+        #expect(reloaded.skin.palette(for: .light) == .macintosh1984)
+    }
+
+    @Test("FichierAppearanceMode maps to expected SwiftUI ColorScheme")
+    func appearanceModeMapsToColorScheme() {
+        #expect(FichierAppearanceMode.system.colorScheme == nil)
+        #expect(FichierAppearanceMode.light.colorScheme == .light)
+        #expect(FichierAppearanceMode.dark.colorScheme == .dark)
+    }
+
+    @Test("Matrix skin resolves Macintosh 1984 palette in light mode and Apple II Matrix in dark mode")
+    func matrixSkinResolvesLightMacintoshAndDarkMatrix() {
+        let lightPalette = FichierThemeSkin.matrix.palette(for: .light)
+        let darkPalette = FichierThemeSkin.matrix.palette(for: .dark)
+
+        #expect(lightPalette == .macintosh1984)
+        #expect(darkPalette == .appleIIMatrix)
+        #expect(lightPalette != darkPalette)
+        #expect(lightPalette.playerSecondaryAccent != darkPalette.playerSecondaryAccent)
+        #expect(lightPalette.playerTertiaryAccent != darkPalette.playerTertiaryAccent)
+    }
 }

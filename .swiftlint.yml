@@ -40,8 +40,8 @@ large_tuple:
   error: 5
 
 cyclomatic_complexity:
-  warning: 25
-  error: 35
+  warning: 10
+  error: 20
 
 custom_rules:
   no_legacy_dispatch_queue:
