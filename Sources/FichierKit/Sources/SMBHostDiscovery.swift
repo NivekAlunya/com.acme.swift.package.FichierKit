@@ -71,7 +71,7 @@ public final class SMBHostDiscovery: SMBHostDiscoveryProtocol {
             }
         }
 
-        // Network.framework's NWBrowser C/ObjC callback API requires a DispatchQueue.
+        // Network.framework's NWBrowser C/ObjC callback API requires a GCD queue.
         browser.start(queue: .main)
     }
 
@@ -143,7 +143,7 @@ public final class SMBHostDiscovery: SMBHostDiscoveryProtocol {
             }
         }
 
-        // Network.framework's NWConnection C/ObjC callback API requires a DispatchQueue.
+        // Network.framework's NWConnection C/ObjC callback API requires a GCD queue.
         connection.start(queue: .main)
     }
 
