@@ -14,21 +14,30 @@ public final class ThumbnailPrefetchCoordinator {
 
     private static let defaultSourceID = UUID()
 
+    private let idleWatchdogTimeout: Duration
     private var activeScrollSources: Set<UUID> = []
     private var scrollIdleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var idleWatchdogs: [UUID: Task<Void, Never>] = [:]
 
     private var isScrolling: Bool { !activeScrollSources.isEmpty }
 
-    public init() {}
+    public init(idleWatchdogTimeout: Duration = .milliseconds(800)) {
+        self.idleWatchdogTimeout = idleWatchdogTimeout
+    }
 
     /// Updates scroll activity state for a specific view source synchronously on `@MainActor`.
     /// When no active scrolling sources remain, immediately resumes any waiting visible thumbnail loads.
+    ///
+    /// A per-source watchdog automatically clears the scrolling state if `.idle` is not reported
+    /// within `idleWatchdogTimeout` (for example during focus-driven tvOS scroll animations).
     public func setScrolling(_ scrolling: Bool, sourceID: UUID? = nil) {
         let id = sourceID ?? Self.defaultSourceID
         let wasScrolling = isScrolling
         if scrolling {
             activeScrollSources.insert(id)
+            scheduleIdleWatchdog(for: id)
         } else {
+            idleWatchdogs.removeValue(forKey: id)?.cancel()
             activeScrollSources.remove(id)
         }
         if wasScrolling && !isScrolling {
@@ -37,6 +46,16 @@ public final class ThumbnailPrefetchCoordinator {
             for waiter in waiters {
                 waiter.resume()
             }
+        }
+    }
+
+    private func scheduleIdleWatchdog(for sourceID: UUID) {
+        idleWatchdogs.removeValue(forKey: sourceID)?.cancel()
+        let timeout = idleWatchdogTimeout
+        idleWatchdogs[sourceID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            self?.setScrolling(false, sourceID: sourceID)
         }
     }
 

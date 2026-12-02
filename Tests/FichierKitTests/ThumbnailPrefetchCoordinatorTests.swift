@@ -72,4 +72,20 @@ struct ThumbnailPrefetchCoordinatorTests {
         await waiter.value
         #expect(completed == true)
     }
+
+    @Test("Watchdog auto-resets stuck scroll source when idle notification never arrives")
+    @MainActor
+    func watchdogAutoResetsStuckScrollSource() async {
+        let coordinator = ThumbnailPrefetchCoordinator(idleWatchdogTimeout: .milliseconds(80))
+        var completed = false
+
+        coordinator.setScrolling(true)
+        let waiter = Task { @MainActor in
+            await coordinator.waitUntilScrollIdle()
+            completed = true
+        }
+
+        await waiter.value
+        #expect(completed == true)
+    }
 }
