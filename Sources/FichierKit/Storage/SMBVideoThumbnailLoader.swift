@@ -216,11 +216,12 @@ public actor SMBVideoThumbnailLoader {
         fileSize: Int64,
         maxDimension: CGFloat = standardMaxDimension,
         itemID: String? = nil,
-        sampleAttempt: Int = 0
+        sampleAttempt: Int = 0,
+        preferVLC: Bool = false
     ) async -> UIImage? {
         guard fileSize > 0, !Task.isCancelled else { return nil }
         let ext = fileExtension(fileName: fileName, fallbackPath: path)
-        if !SupportedMediaTypes.isExtendedVideo(extension: ext) {
+        if !preferVLC && !SupportedMediaTypes.isExtendedVideo(extension: ext) {
             let request = SMBVideoThumbnailRequest(
                 share: share,
                 path: path,
@@ -233,7 +234,7 @@ public actor SMBVideoThumbnailLoader {
             if let nativeImage = await extractWithSMBAVFoundation(
                 client: client,
                 request: request,
-                timeoutSeconds: 12.0,
+                timeoutSeconds: 5.0,
                 sampleAttempt: sampleAttempt
             ) {
                 return nativeImage
@@ -282,7 +283,7 @@ public actor SMBVideoThumbnailLoader {
             return await extractWithAVFoundation(asset: asset, maxDimension: maxDimension, timeoutSeconds: 8.0, itemID: itemID)
         } else {
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
-            if let avImage = await extractWithAVFoundation(asset: asset, maxDimension: maxDimension, timeoutSeconds: 10.0, itemID: itemID) {
+            if let avImage = await extractWithAVFoundation(asset: asset, maxDimension: maxDimension, timeoutSeconds: 5.0, itemID: itemID) {
                 return avImage
             }
             guard !Task.isCancelled else { return nil }
@@ -544,7 +545,7 @@ public actor SMBVideoThumbnailLoader {
             from: url,
             maxDimension: maxDimension,
             snapshotPosition: snapshotPosition,
-            timeoutSeconds: 10.0,
+            timeoutSeconds: 6.0,
             options: options
         ) {
             return thumb
@@ -556,7 +557,7 @@ public actor SMBVideoThumbnailLoader {
             from: url,
             maxDimension: maxDimension,
             snapshotPosition: 0.0,
-            timeoutSeconds: 8.0,
+            timeoutSeconds: 4.0,
             options: options
         )
     }

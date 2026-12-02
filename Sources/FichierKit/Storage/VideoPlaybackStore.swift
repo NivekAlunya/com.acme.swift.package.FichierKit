@@ -40,6 +40,12 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     /// Legacy storage key used for tvOS v1 positions.
     private let tvLegacyKey = "FichierTV_VideoResumePositions_v1"
 
+    /// Storage key in `UserDefaults` storing per-item preferred playback engines.
+    private let enginePreferenceStorageKey = "SMBVideoPreferredEngine_v1"
+
+    /// Per-item engine overrides (`native` / `extended`) persisted across sessions.
+    @ObservationIgnored private var preferredEngines: [String: PlayerEngineKind] = [:]
+
     /// User defaults database instance backing storage.
     private let userDefaults: UserDefaults
 
@@ -51,6 +57,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
         loadRecordsFromStorage()
+        loadPreferredEnginesFromStorage()
     }
 
     private func loadRecordsFromStorage() {
@@ -238,7 +245,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         }
     }
 
-    /// Migrates saved video playback progress when a video is renamed.
+    /// Migrates saved video playback progress and preferred engine when a video is renamed.
     ///
     /// - Parameters:
     ///   - oldID: Original media item identifier.
@@ -248,6 +255,36 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
             records[newID] = rec
             clearPosition(for: oldID)
         }
+        if let engine = preferredEngines.removeValue(forKey: oldID) {
+            preferredEngines[newID] = engine
+            persistPreferredEngines()
+        }
+    }
+
+    // MARK: - Preferred Engine Persistence
+
+    /// Returns the persisted preferred playback engine for a media item, if any.
+    public func preferredEngine(for id: String, fallbackKey: String? = nil) -> PlayerEngineKind? {
+        if let engine = preferredEngines[id] {
+            return engine
+        }
+        if let fallbackKey, let engine = preferredEngines[fallbackKey] {
+            return engine
+        }
+        return nil
+    }
+
+    /// Persists (or clears when `nil`) the preferred playback engine for a media item.
+    public func setPreferredEngine(_ kind: PlayerEngineKind?, for id: String, fallbackKey: String? = nil) {
+        if let kind {
+            preferredEngines[id] = kind
+        } else {
+            preferredEngines.removeValue(forKey: id)
+        }
+        if let fallbackKey, fallbackKey != id {
+            preferredEngines.removeValue(forKey: fallbackKey)
+        }
+        persistPreferredEngines()
     }
 
     /// Merges unobserved in-memory positions into the observed dictionary and immediately flushes all records to disk.
@@ -314,6 +351,22 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
             userDefaults.set(encoded, forKey: storageKey)
         } catch {
             loge("Failed to encode video playback records: \(error.localizedDescription)")
+        }
+    }
+
+    private func loadPreferredEnginesFromStorage() {
+        guard let rawMap = userDefaults.dictionary(forKey: enginePreferenceStorageKey) as? [String: String] else {
+            return
+        }
+        preferredEngines = rawMap.compactMapValues { PlayerEngineKind(rawValue: $0) }
+    }
+
+    private func persistPreferredEngines() {
+        if preferredEngines.isEmpty {
+            userDefaults.removeObject(forKey: enginePreferenceStorageKey)
+        } else {
+            let rawMap = preferredEngines.mapValues(\.rawValue)
+            userDefaults.set(rawMap, forKey: enginePreferenceStorageKey)
         }
     }
 }

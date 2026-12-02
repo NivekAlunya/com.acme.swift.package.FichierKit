@@ -184,4 +184,46 @@ struct VideoPlaybackStoreTests {
         #expect(reloaded.status(for: "preserve-dur") == .finished)
         #expect(reloaded.records["preserve-dur"]?.duration == 120.0)
     }
+
+    @Test("Preferred playback engine persists across instances and migrates on rename")
+    @MainActor
+    func testPreferredEnginePersistenceAndMigration() {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        #expect(ctx.store.preferredEngine(for: "video-mp4") == nil)
+        ctx.store.setPreferredEngine(.extended, for: "video-mp4")
+        #expect(ctx.store.preferredEngine(for: "video-mp4") == .extended)
+
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.preferredEngine(for: "video-mp4") == .extended)
+
+        reloaded.migratePosition(from: "video-mp4", to: "video-mp4-renamed")
+        #expect(reloaded.preferredEngine(for: "video-mp4") == nil)
+        #expect(reloaded.preferredEngine(for: "video-mp4-renamed") == .extended)
+    }
+
+    @Test("Preferred playback engine handles fallbackKey lookup, cleanup, clearing, and equal-key guard")
+    @MainActor
+    func testPreferredEngineFallbackKeyEdgeCases() {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        // Equal id and fallbackKey must not erase the newly stored value
+        ctx.store.setPreferredEngine(.extended, for: "same-id", fallbackKey: "same-id")
+        #expect(ctx.store.preferredEngine(for: "same-id", fallbackKey: "same-id") == .extended)
+
+        // Legacy fallbackKey lookup works, and writing primary id removes stale fallbackKey
+        ctx.store.setPreferredEngine(.extended, for: "legacy-key")
+        #expect(ctx.store.preferredEngine(for: "primary-id", fallbackKey: "legacy-key") == .extended)
+
+        ctx.store.setPreferredEngine(.native, for: "primary-id", fallbackKey: "legacy-key")
+        #expect(ctx.store.preferredEngine(for: "primary-id") == .native)
+        #expect(ctx.store.preferredEngine(for: "legacy-key") == nil)
+
+        // Passing nil clears persisted preference
+        ctx.store.setPreferredEngine(nil, for: "primary-id")
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.preferredEngine(for: "primary-id") == nil)
+    }
 }

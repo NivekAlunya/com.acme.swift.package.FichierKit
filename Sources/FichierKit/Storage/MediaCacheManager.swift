@@ -460,16 +460,22 @@ nonisolated public final class MediaCacheManager: Sendable {
         if let (cgImage, _) = try? await generator.image(at: preferredTime) {
             return UIImage(cgImage: cgImage)
         }
+        guard !Task.isCancelled else { return nil }
         
         // 2. Fallback to keyframe at zero (e.g. for short videos < 15s):
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
-        do {
-            let (cgImage, _) = try await generator.image(at: .zero)
+        if let (cgImage, _) = try? await generator.image(at: .zero) {
             return UIImage(cgImage: cgImage)
-        } catch {
-            return nil
         }
+        guard !Task.isCancelled else { return nil }
+
+        // 3. Fallback to VLCKit when AVFoundation cannot decode the container/codec (e.g. certain MP4s):
+        return await extractExtendedVideoThumbnailWithVLC(
+            from: localURL,
+            maxDimension: maxDimension,
+            preferredTime: preferredTime
+        )
     }
     
     /// Generates a video thumbnail frame for an extended video file (MKV, AVI, WebM, etc.).
@@ -477,6 +483,34 @@ nonisolated public final class MediaCacheManager: Sendable {
         from localURL: URL,
         maxDimension: CGFloat = standardThumbnailDimension,
         preferredTime: CMTime = defaultVideoThumbnailTime
+    ) async -> UIImage? {
+        if let thumb = await extractExtendedVideoThumbnailWithVLC(
+            from: localURL,
+            maxDimension: maxDimension,
+            preferredTime: preferredTime
+        ) {
+            return thumb
+        }
+        guard !Task.isCancelled else { return nil }
+        
+        let asset = AVURLAsset(url: localURL)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
+        if let (cgImage, _) = try? await generator.image(at: preferredTime) {
+            return UIImage(cgImage: cgImage)
+        }
+        guard !Task.isCancelled else { return nil }
+        if let (cgImage, _) = try? await generator.image(at: .zero) {
+            return UIImage(cgImage: cgImage)
+        }
+        return nil
+    }
+
+    private func extractExtendedVideoThumbnailWithVLC(
+        from localURL: URL,
+        maxDimension: CGFloat,
+        preferredTime: CMTime
     ) async -> UIImage? {
         let initialPosition: Float = preferredTime <= .zero ? 0.0 : 0.02
         if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
@@ -487,7 +521,8 @@ nonisolated public final class MediaCacheManager: Sendable {
         ) {
             return thumb
         }
-        
+        guard !Task.isCancelled else { return nil }
+
         // If a non-zero timestamp was requested and failed, fall back to keyframe zero
         if preferredTime > .zero {
             if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
@@ -498,17 +533,6 @@ nonisolated public final class MediaCacheManager: Sendable {
             ) {
                 return thumb
             }
-        }
-        
-        let asset = AVURLAsset(url: localURL)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
-        if let (cgImage, _) = try? await generator.image(at: preferredTime) {
-            return UIImage(cgImage: cgImage)
-        }
-        if let (cgImage, _) = try? await generator.image(at: .zero) {
-            return UIImage(cgImage: cgImage)
         }
         return nil
     }
