@@ -60,6 +60,21 @@ public actor SMBVideoThumbnailLoader {
             return cached
         }
 
+        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+            for: share,
+            path: normalizedPath,
+            dimension: maxDimension,
+            connectionID: sourceID
+        )
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
+            for: diskKeys.primary,
+            fallbackKey: diskKeys.fallback,
+            legacyKey: diskKeys.legacyDimensionKey
+        ) {
+            storeThumbnail(diskCached, forKey: cacheKey)
+            return diskCached
+        }
+
         // Brief debounce to avoid saturating SMB sockets when rapidly scrolling down a folder.
         try? await Task.sleep(for: .milliseconds(50))
         guard !Task.isCancelled else { return nil }
@@ -85,6 +100,9 @@ public actor SMBVideoThumbnailLoader {
 
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
+            Task(priority: .utility) {
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKeys.primary)
+            }
         }
 
         return image
@@ -106,9 +124,24 @@ public actor SMBVideoThumbnailLoader {
         }
 
         let maxDimension = Self.canonicalDimension(for: targetSize)
-        let cacheKey = "local|\(localURL.standardizedFileURL.path)|vidthumb|\(Int(maxDimension))"
+        let standardizedPath = localURL.standardizedFileURL.path
+        let cacheKey = "local|\(standardizedPath)|vidthumb|\(Int(maxDimension))"
         if let cached = cachedThumbnail(forKey: cacheKey) {
             return cached
+        }
+
+        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+            for: "",
+            path: standardizedPath,
+            dimension: maxDimension
+        )
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
+            for: diskKeys.primary,
+            fallbackKey: diskKeys.fallback,
+            legacyKey: diskKeys.legacyDimensionKey
+        ) {
+            storeThumbnail(diskCached, forKey: cacheKey)
+            return diskCached
         }
 
         let image = try? await localLimiter.withPermit {
@@ -126,6 +159,9 @@ public actor SMBVideoThumbnailLoader {
 
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
+            Task(priority: .utility) {
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKeys.primary)
+            }
         }
 
         return image
@@ -140,19 +176,30 @@ public actor SMBVideoThumbnailLoader {
         thumbnailCache.object(forKey: key as NSString)
     }
 
-    /// Checks if a thumbnail is already cached in memory for an SMB video item.
+    /// Checks if a thumbnail is already cached in memory or on disk for an SMB video item.
     public func hasCachedThumbnail(sourceID: String, share: String, path: String, targetSize: CGSize) -> Bool {
         let maxDimension = Self.canonicalDimension(for: targetSize)
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|vidthumb|\(Int(maxDimension))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        return MediaCacheManager.shared
+            .thumbnailURLs(for: share, path: normalizedPath, connectionID: sourceID)
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Checks if a thumbnail is already cached in memory for a local video file URL.
+    /// Checks if a thumbnail is already cached in memory or on disk for a local video file URL.
     public func hasCachedLocalThumbnail(url: URL, targetSize: CGSize) -> Bool {
         let maxDimension = Self.canonicalDimension(for: targetSize)
-        let cacheKey = "local|\(url.standardizedFileURL.path)|vidthumb|\(Int(maxDimension))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        let standardizedPath = url.standardizedFileURL.path
+        let cacheKey = "local|\(standardizedPath)|vidthumb|\(Int(maxDimension))"
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        return MediaCacheManager.shared
+            .thumbnailURLs(for: "", path: standardizedPath)
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {

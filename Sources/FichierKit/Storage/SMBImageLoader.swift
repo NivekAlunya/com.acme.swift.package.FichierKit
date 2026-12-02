@@ -59,6 +59,21 @@ public actor SMBImageLoader {
             return cached
         }
 
+        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+            for: share,
+            path: normalizedPath,
+            dimension: maxPixelSize,
+            connectionID: sourceID
+        )
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
+            for: diskKeys.primary,
+            fallbackKey: diskKeys.fallback,
+            legacyKey: diskKeys.legacyDimensionKey
+        ) {
+            storeThumbnail(diskCached, forKey: cacheKey)
+            return diskCached
+        }
+
         guard !Task.isCancelled else { return nil }
         guard let sharesSource = await resolver.resolve(sourceID: sourceID) as? SharesMediaSource else {
             return nil
@@ -90,6 +105,9 @@ public actor SMBImageLoader {
                 }
 
                 await self.storeThumbnail(decoded, forKey: cacheKey)
+                Task(priority: .utility) {
+                    await MediaCacheManager.shared.saveThumbnailAsync(decoded, for: diskKeys.primary)
+                }
                 return decoded
             }
         } catch {
@@ -102,19 +120,30 @@ public actor SMBImageLoader {
         thumbnailCache.object(forKey: key as NSString)
     }
 
-    /// Checks if a thumbnail is already cached in memory for an SMB image item.
+    /// Checks if a thumbnail is already cached in memory or on disk for an SMB image item.
     public func hasCachedThumbnail(sourceID: String, share: String, path: String, targetSize: CGSize) -> Bool {
         let maxPixelSize = Self.canonicalThumbnailDimension(for: targetSize)
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|thumb|\(Int(maxPixelSize))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        return MediaCacheManager.shared
+            .thumbnailURLs(for: share, path: normalizedPath, connectionID: sourceID)
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Checks if a thumbnail is already cached in memory for a local file URL.
+    /// Checks if a thumbnail is already cached in memory or on disk for a local file URL.
     public func hasCachedLocalThumbnail(url: URL, targetSize: CGSize) -> Bool {
         let maxPixelSize = Self.canonicalThumbnailDimension(for: targetSize)
-        let cacheKey = "local|\(url.standardizedFileURL.path)|thumb|\(Int(maxPixelSize))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        let standardizedPath = url.standardizedFileURL.path
+        let cacheKey = "local|\(standardizedPath)|thumb|\(Int(maxPixelSize))"
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        return MediaCacheManager.shared
+            .thumbnailURLs(for: "", path: standardizedPath)
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
