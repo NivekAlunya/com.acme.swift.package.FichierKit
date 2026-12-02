@@ -460,6 +460,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         if let (cgImage, _) = try? await generator.image(at: preferredTime) {
             return UIImage(cgImage: cgImage)
         }
+        guard !Task.isCancelled else { return nil }
         
         // 2. Fallback to keyframe at zero (e.g. for short videos < 15s):
         generator.requestedTimeToleranceBefore = .positiveInfinity
@@ -520,6 +521,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         ) {
             return thumb
         }
+        guard !Task.isCancelled else { return nil }
 
         // If a non-zero timestamp was requested and failed, fall back to keyframe zero
         if preferredTime > .zero {
