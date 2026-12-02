@@ -184,4 +184,22 @@ struct VideoPlaybackStoreTests {
         #expect(reloaded.status(for: "preserve-dur") == .finished)
         #expect(reloaded.records["preserve-dur"]?.duration == 120.0)
     }
+
+    @Test("Preferred playback engine persists across instances and migrates on rename")
+    @MainActor
+    func testPreferredEnginePersistenceAndMigration() {
+        let ctx = makeCleanStore()
+        defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
+
+        #expect(ctx.store.preferredEngine(for: "video-mp4") == nil)
+        ctx.store.setPreferredEngine(.extended, for: "video-mp4")
+        #expect(ctx.store.preferredEngine(for: "video-mp4") == .extended)
+
+        let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
+        #expect(reloaded.preferredEngine(for: "video-mp4") == .extended)
+
+        reloaded.migratePosition(from: "video-mp4", to: "video-mp4-renamed")
+        #expect(reloaded.preferredEngine(for: "video-mp4") == nil)
+        #expect(reloaded.preferredEngine(for: "video-mp4-renamed") == .extended)
+    }
 }

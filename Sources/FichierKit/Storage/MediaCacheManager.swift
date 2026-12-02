@@ -464,12 +464,16 @@ nonisolated public final class MediaCacheManager: Sendable {
         // 2. Fallback to keyframe at zero (e.g. for short videos < 15s):
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
-        do {
-            let (cgImage, _) = try await generator.image(at: .zero)
+        if let (cgImage, _) = try? await generator.image(at: .zero) {
             return UIImage(cgImage: cgImage)
-        } catch {
-            return nil
         }
+
+        // 3. Fallback to VLCKit when AVFoundation cannot decode the container/codec (e.g. certain MP4s):
+        return await extractExtendedVideoThumbnailWithVLC(
+            from: localURL,
+            maxDimension: maxDimension,
+            preferredTime: preferredTime
+        )
     }
     
     /// Generates a video thumbnail frame for an extended video file (MKV, AVI, WebM, etc.).
@@ -478,26 +482,12 @@ nonisolated public final class MediaCacheManager: Sendable {
         maxDimension: CGFloat = standardThumbnailDimension,
         preferredTime: CMTime = defaultVideoThumbnailTime
     ) async -> UIImage? {
-        let initialPosition: Float = preferredTime <= .zero ? 0.0 : 0.02
-        if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
+        if let thumb = await extractExtendedVideoThumbnailWithVLC(
             from: localURL,
             maxDimension: maxDimension,
-            snapshotPosition: initialPosition,
-            timeoutSeconds: 4.0
+            preferredTime: preferredTime
         ) {
             return thumb
-        }
-        
-        // If a non-zero timestamp was requested and failed, fall back to keyframe zero
-        if preferredTime > .zero {
-            if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
-                from: localURL,
-                maxDimension: maxDimension,
-                snapshotPosition: 0.0,
-                timeoutSeconds: 4.0
-            ) {
-                return thumb
-            }
         }
         
         let asset = AVURLAsset(url: localURL)
@@ -509,6 +499,35 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
         if let (cgImage, _) = try? await generator.image(at: .zero) {
             return UIImage(cgImage: cgImage)
+        }
+        return nil
+    }
+
+    private func extractExtendedVideoThumbnailWithVLC(
+        from localURL: URL,
+        maxDimension: CGFloat,
+        preferredTime: CMTime
+    ) async -> UIImage? {
+        let initialPosition: Float = preferredTime <= .zero ? 0.0 : 0.02
+        if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
+            from: localURL,
+            maxDimension: maxDimension,
+            snapshotPosition: initialPosition,
+            timeoutSeconds: 4.0
+        ) {
+            return thumb
+        }
+
+        // If a non-zero timestamp was requested and failed, fall back to keyframe zero
+        if preferredTime > .zero {
+            if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
+                from: localURL,
+                maxDimension: maxDimension,
+                snapshotPosition: 0.0,
+                timeoutSeconds: 4.0
+            ) {
+                return thumb
+            }
         }
         return nil
     }
