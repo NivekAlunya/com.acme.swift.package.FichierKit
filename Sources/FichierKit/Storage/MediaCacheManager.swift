@@ -490,6 +490,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         ) {
             return thumb
         }
+        guard !Task.isCancelled else { return nil }
         
         let asset = AVURLAsset(url: localURL)
         let generator = AVAssetImageGenerator(asset: asset)
@@ -498,6 +499,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         if let (cgImage, _) = try? await generator.image(at: preferredTime) {
             return UIImage(cgImage: cgImage)
         }
+        guard !Task.isCancelled else { return nil }
         if let (cgImage, _) = try? await generator.image(at: .zero) {
             return UIImage(cgImage: cgImage)
         }
