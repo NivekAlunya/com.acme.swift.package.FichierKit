@@ -467,6 +467,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         if let (cgImage, _) = try? await generator.image(at: .zero) {
             return UIImage(cgImage: cgImage)
         }
+        guard !Task.isCancelled else { return nil }
 
         // 3. Fallback to VLCKit when AVFoundation cannot decode the container/codec (e.g. certain MP4s):
         return await extractExtendedVideoThumbnailWithVLC(

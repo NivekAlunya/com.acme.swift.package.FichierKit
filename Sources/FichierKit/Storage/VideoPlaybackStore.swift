@@ -281,7 +281,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         } else {
             preferredEngines.removeValue(forKey: id)
         }
-        if let fallbackKey {
+        if let fallbackKey, fallbackKey != id {
             preferredEngines.removeValue(forKey: fallbackKey)
         }
         persistPreferredEngines()

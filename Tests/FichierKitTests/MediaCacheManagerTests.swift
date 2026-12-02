@@ -47,5 +47,19 @@ struct MediaCacheManagerTests {
         let loaded = await manager.getThumbnailAsync(for: key)
         #expect(loaded != nil)
     }
+
+    @Test("generateVideoThumbnail returns nil immediately when task is cancelled")
+    func generateVideoThumbnailRespectsCancellation() async {
+        let manager = MediaCacheManager()
+        let missingURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancelled_thumb_\(UUID().uuidString).mp4")
+
+        let task = Task {
+            await manager.generateVideoThumbnail(from: missingURL)
+        }
+        task.cancel()
+        let result = await task.value
+        #expect(result == nil)
+    }
     #endif
 }
