@@ -44,6 +44,9 @@ public actor SMBImageLoader {
         sourceID: String,
         share: String,
         path: String,
+        fileName: String? = nil,
+        fileSize: Int64 = 0,
+        modifiedDate: Date? = nil,
         targetSize: CGSize,
         resolver: any MediaSourceResolverProtocol = DefaultMediaSourceResolver.shared
     ) async -> UIImage? {
@@ -59,17 +62,18 @@ public actor SMBImageLoader {
             return cached
         }
 
-        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+        let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
             for: share,
             path: normalizedPath,
+            name: resolvedName,
+            size: fileSize,
+            modifiedDate: modifiedDate,
+            isVideo: false,
             dimension: maxPixelSize,
             connectionID: sourceID
         )
-        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
-            for: diskKeys.primary,
-            fallbackKey: diskKeys.fallback,
-            legacyKey: diskKeys.legacyDimensionKey
-        ) {
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(for: diskKey) {
             storeThumbnail(diskCached, forKey: cacheKey)
             return diskCached
         }
@@ -106,7 +110,7 @@ public actor SMBImageLoader {
 
                 await self.storeThumbnail(decoded, forKey: cacheKey)
                 Task(priority: .utility) {
-                    await MediaCacheManager.shared.saveThumbnailAsync(decoded, for: diskKeys.primary)
+                    await MediaCacheManager.shared.saveThumbnailAsync(decoded, for: diskKey)
                 }
                 return decoded
             }

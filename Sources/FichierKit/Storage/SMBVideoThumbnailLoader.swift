@@ -66,6 +66,7 @@ public actor SMBVideoThumbnailLoader {
         path: String,
         fileName: String,
         fileSize: Int64,
+        modifiedDate: Date? = nil,
         targetSize: CGSize = CGSize(width: 380, height: 260),
         resolver: any MediaSourceResolverProtocol = DefaultMediaSourceResolver.shared,
         itemID: String? = nil
@@ -82,17 +83,17 @@ public actor SMBVideoThumbnailLoader {
             return cached
         }
 
-        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
             for: share,
             path: normalizedPath,
+            name: fileName,
+            size: fileSize,
+            modifiedDate: modifiedDate,
+            isVideo: true,
             dimension: maxDimension,
             connectionID: sourceID
         )
-        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
-            for: diskKeys.primary,
-            fallbackKey: diskKeys.fallback,
-            legacyKey: diskKeys.legacyDimensionKey
-        ) {
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(for: diskKey) {
             storeThumbnail(diskCached, forKey: cacheKey)
             return diskCached
         }
@@ -123,7 +124,7 @@ public actor SMBVideoThumbnailLoader {
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
             Task(priority: .utility) {
-                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKeys.primary)
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
             }
         }
 
@@ -152,16 +153,12 @@ public actor SMBVideoThumbnailLoader {
             return cached
         }
 
-        let diskKeys = MediaCacheManager.shared.thumbnailKeys(
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
             for: "",
             path: standardizedPath,
             dimension: maxDimension
         )
-        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(
-            for: diskKeys.primary,
-            fallbackKey: diskKeys.fallback,
-            legacyKey: diskKeys.legacyDimensionKey
-        ) {
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(for: diskKey) {
             storeThumbnail(diskCached, forKey: cacheKey)
             return diskCached
         }
@@ -182,7 +179,7 @@ public actor SMBVideoThumbnailLoader {
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
             Task(priority: .utility) {
-                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKeys.primary)
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
             }
         }
 
@@ -199,15 +196,32 @@ public actor SMBVideoThumbnailLoader {
     }
 
     /// Checks if a thumbnail is already cached in memory or on disk for an SMB video item.
-    public func hasCachedThumbnail(sourceID: String, share: String, path: String, targetSize: CGSize) -> Bool {
+    public func hasCachedThumbnail(
+        sourceID: String,
+        share: String,
+        path: String,
+        fileName: String? = nil,
+        fileSize: Int64 = 0,
+        modifiedDate: Date? = nil,
+        targetSize: CGSize
+    ) -> Bool {
         let maxDimension = Self.canonicalDimension(for: targetSize)
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|vidthumb|\(Int(maxDimension))"
         if cachedThumbnail(forKey: cacheKey) != nil {
             return true
         }
+        let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
         return MediaCacheManager.shared
-            .thumbnailURLs(for: share, path: normalizedPath, connectionID: sourceID)
+            .thumbnailURLs(
+                for: share,
+                path: normalizedPath,
+                name: resolvedName,
+                size: fileSize,
+                modifiedDate: modifiedDate,
+                isVideo: true,
+                connectionID: sourceID
+            )
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 

@@ -27,6 +27,75 @@ struct MediaCacheManagerTests {
         #expect(videoA != videoB)
     }
 
+    @Test("Metadata fingerprint thumbnailKey stays identical across folder moves")
+    func fingerprintKeysSurviveExternalMove() {
+        let manager = MediaCacheManager()
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let beforeMove = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Inbox/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        let afterMove = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+
+        #expect(beforeMove == afterMove)
+
+        let modified = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 8192,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(modified != afterMove)
+
+        let datelessA = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Inbox/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: nil,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        let datelessB = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: nil,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(datelessA != datelessB)
+
+        let urls = manager.thumbnailURLs(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(urls.count == 1)
+    }
+
     #if canImport(UIKit)
     @Test("saveThumbnailAsync and getThumbnailAsync persist and retrieve thumbnail image")
     func saveAndLoadThumbnailAsync() async {
