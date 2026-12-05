@@ -12,6 +12,7 @@ import Wappn
 /// Actor-isolated SMB2/3 network client powered by `AMSMB2`, serializing all `libsmb2` operations safely.
 public actor AMSMB2Client: SMBClientProtocol {
     public let server: SavedSMBConnection
+    public let label: String
     private let password: String
     private let sessionFactory: @Sendable (SavedSMBConnection, String) throws -> any SMB2SessionProtocol
     private var manager: (any SMB2SessionProtocol)?
@@ -19,8 +20,9 @@ public actor AMSMB2Client: SMBClientProtocol {
     var directorySnapshot: AMSMB2DirectorySnapshot?
     private let operationLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
 
-    public init(server: SavedSMBConnection, password: String) {
+    public init(server: SavedSMBConnection, password: String, label: String = "shared") {
         self.server = server
+        self.label = label
         self.password = password
         self.sessionFactory = Self.defaultSessionFactory
     }
@@ -28,9 +30,11 @@ public actor AMSMB2Client: SMBClientProtocol {
     init(
         server: SavedSMBConnection,
         password: String,
+        label: String = "shared",
         sessionFactory: @escaping @Sendable (SavedSMBConnection, String) throws -> any SMB2SessionProtocol
     ) {
         self.server = server
+        self.label = label
         self.password = password
         self.sessionFactory = sessionFactory
     }
@@ -71,16 +75,40 @@ public actor AMSMB2Client: SMBClientProtocol {
 
     /// Reads complete file contents or a prefix up to `maxBytes` from the remote SMB share.
     public func readFileData(share: String, path: String, maxBytes: Int64?) async throws -> Data {
-        try await operationLimiter.withPermit {
-            try await self.performReadFileData(share: share, path: path, maxBytes: maxBytes)
+        #if DEBUG
+        let queuedAt = ContinuousClock.now
+        #endif
+        return try await operationLimiter.withPermit {
+            #if DEBUG
+            let acquiredAt = ContinuousClock.now
+            #endif
+            let data = try await self.performReadFileData(share: share, path: path, maxBytes: maxBytes)
+            #if DEBUG
+            let waitMs = Self.elapsedMilliseconds(from: queuedAt, to: acquiredAt)
+            let readMs = Self.elapsedMilliseconds(from: acquiredAt, to: .now)
+            logi("[SMB:\(self.label)] readFileData \(FichierKitLog.redacted(path)) wait=\(waitMs)ms read=\(readMs)ms bytes=\(data.count)")
+            #endif
+            return data
         }
     }
 
     /// Reads a byte range with automatic reconnect recovery for progressive media streaming.
     public func readMediaRange(share: String, path: String, offset: Int64, length: Int) async throws -> Data {
         guard length > 0 else { return Data() }
+        #if DEBUG
+        let queuedAt = ContinuousClock.now
+        #endif
         return try await operationLimiter.withPermit {
-            try await self.performReadMediaRange(share: share, path: path, offset: offset, length: length)
+            #if DEBUG
+            let acquiredAt = ContinuousClock.now
+            #endif
+            let data = try await self.performReadMediaRange(share: share, path: path, offset: offset, length: length)
+            #if DEBUG
+            let waitMs = Self.elapsedMilliseconds(from: queuedAt, to: acquiredAt)
+            let readMs = Self.elapsedMilliseconds(from: acquiredAt, to: .now)
+            logi("[SMB:\(self.label)] readMediaRange off=\(offset) len=\(length) wait=\(waitMs)ms read=\(readMs)ms bytes=\(data.count)")
+            #endif
+            return data
         }
     }
 
@@ -477,15 +505,29 @@ public actor AMSMB2Client: SMBClientProtocol {
     func ensureConnected(to share: String, forceReconnect: Bool = false) async throws -> any SMB2SessionProtocol {
         let mgr = try getOrCreateManager()
         if forceReconnect || connectedShare != share {
+            #if DEBUG
+            let start = ContinuousClock.now
+            #endif
             if forceReconnect {
                 await disconnectShareQuietly(mgr, gracefully: true)
                 connectedShare = nil
             }
             try await mgr.connectShare(name: share)
             connectedShare = share
+            #if DEBUG
+            let ms = Self.elapsedMilliseconds(from: start, to: .now)
+            logi("[SMB:\(label)] connectShare \(FichierKitLog.redacted(share)) force=\(forceReconnect) took=\(ms)ms")
+            #endif
         }
         return mgr
     }
+
+    #if DEBUG
+    private nonisolated static func elapsedMilliseconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: end)
+        return Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
+    }
+    #endif
 
     private static let defaultSessionFactory: @Sendable (SavedSMBConnection, String) throws -> any SMB2SessionProtocol = { server, password in
         // Normalize user-entered hosts: strip whitespace and `smb://`, and drop an IPv6 zone id

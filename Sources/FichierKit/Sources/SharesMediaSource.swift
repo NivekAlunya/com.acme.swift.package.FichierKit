@@ -27,6 +27,15 @@ public final class SharesMediaSource: MediaSource, Sendable {
         self.password = password
     }
 
+    /// Returns a dedicated `AMSMB2Client` for native `AVPlayer` streaming so playback byte-range reads
+    /// never contend with gallery thumbnails or metadata probes on the shared browser connection.
+    public func makePlaybackClient() -> any SMBClientProtocol {
+        if client is AMSMB2Client {
+            return AMSMB2Client(server: server, password: password, label: "playback")
+        }
+        return client
+    }
+
     /// Fetches shares (when `folder == nil`) or directory contents on the server using indexed pagination.
     public func fetchItems(
         in folder: MediaSourceItem?,

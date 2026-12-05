@@ -7,6 +7,7 @@
 import Foundation
 import AVFoundation
 import UniformTypeIdentifiers
+import Wappn
 
 /// `AVAssetResourceLoaderDelegate` streaming native video byte ranges on demand from an `SMBClientProtocol`
 /// over the custom `smbstream://` URL scheme without local HTTP loopback sockets or disk buffering.
@@ -123,6 +124,12 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         let tracker = self.taskTracker
         // Identify the request by object identity so `didCancel` can find and cancel the matching task.
         let requestID = ObjectIdentifier(loadingRequest)
+        let reqLength = targetEnd - startOffset
+        #if DEBUG
+        let startedAt = ContinuousClock.now
+        let toEnd = dataRequest.requestsAllDataToEndOfResource
+        logi("[AVLoader] start off=\(startOffset) len=\(reqLength) toEnd=\(toEnd)")
+        #endif
 
         // Read in `chunkSize` pieces and feed each to `respond(with:)` so playback can start before
         // the full range is read. The loop re-checks cancellation after every await; finishing a
@@ -135,7 +142,20 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                         targetEnd: targetEnd,
                         loadingRequest: loadingRequest,
                         dataRequest: dataRequest
-                    ) else { return }
+                    ) else {
+                        #if DEBUG
+                        let d = startedAt.duration(to: .now)
+                        let ms = Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+                        logi("[AVLoader] cancelled off=\(startOffset) len=\(reqLength) after=\(ms)ms")
+                        #endif
+                        return
+                    }
+
+                    #if DEBUG
+                    let d = startedAt.duration(to: .now)
+                    let ms = Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+                    logi("[AVLoader] done off=\(startOffset) read=\(result.currentOffset - startOffset) eof=\(result.reachedPrematureEOF) in \(ms)ms")
+                    #endif
 
                     self.finishLoadingRequest(
                         loadingRequest,
@@ -144,6 +164,9 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                         reachedPrematureEOF: result.reachedPrematureEOF
                     )
                 } catch {
+                    if !(error is CancellationError) {
+                        logw("[AVLoader] error off=\(startOffset) len=\(reqLength): \(error.localizedDescription)")
+                    }
                     if !loadingRequest.isCancelled && !loadingRequest.isFinished {
                         loadingRequest.finishLoading(with: error)
                     }
