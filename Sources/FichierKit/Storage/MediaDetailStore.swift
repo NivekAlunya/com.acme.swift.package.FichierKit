@@ -53,7 +53,34 @@ public final class MediaDetailStore {
     /// Coordinates concurrent in-flight detail extraction tasks with subscriber-aware cancellation.
     private let taskCoordinator = MediaDetailTaskCoordinator()
 
+    /// Bounds concurrent remote SMB detail probes so grid cells do not flood `mediaserverd` or SMB.
+    private let smbProbeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
+
+    /// Indicates whether active video playback is running, pausing new remote SMB detail probes.
+    public private(set) var isPlaybackActive: Bool = false
+
+    /// Cancels the currently active remote SMB probe when playback starts.
+    private var activeSMBProbeCancel: (@Sendable () -> Void)?
+
     public init() {}
+
+    /// Updates whether video playback is currently active so remote SMB detail probes yield to playback.
+    public func setPlaybackActive(_ active: Bool) {
+        isPlaybackActive = active
+        if active {
+            activeSMBProbeCancel?()
+            activeSMBProbeCancel = nil
+        }
+    }
+
+    private func setActiveSMBProbeCancel(_ cancel: (@Sendable () -> Void)?) {
+        if isPlaybackActive {
+            cancel?()
+            activeSMBProbeCancel = nil
+            return
+        }
+        activeSMBProbeCancel = cancel
+    }
 
     // MARK: - Synchronous Cache Access
 
@@ -222,7 +249,7 @@ public final class MediaDetailStore {
         for item: MediaSourceItem,
         resolver: (any MediaSourceResolverProtocol)?
     ) async -> String? {
-        guard !Task.isCancelled else { return nil }
+        guard !isPlaybackActive, !Task.isCancelled else { return nil }
         guard let sourceID = item.sourceID,
               let share = item.smbShare,
               let path = item.smbPath else {
@@ -235,6 +262,41 @@ public final class MediaDetailStore {
         }
 
         let ext = (item.name as NSString).pathExtension.lowercased()
+        guard SupportedMediaTypes.isImage(extension: ext)
+            || (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext)) else {
+            return nil
+        }
+
+        return try? await smbProbeLimiter.withPermit { [weak self] in
+            guard let self, !Task.isCancelled else { return nil }
+            let playbackActive = await MainActor.run { self.isPlaybackActive }
+            guard !playbackActive else { return nil }
+            return await Self.performRemoteSMBProbe(
+                sharesSource: sharesSource,
+                share: share,
+                path: path,
+                fileName: item.name,
+                fileSize: item.size,
+                ext: ext,
+                onRegisterCancel: { cancel in
+                    Task { @MainActor [weak self] in
+                        self?.setActiveSMBProbeCancel(cancel)
+                    }
+                }
+            )
+        }
+    }
+
+    private nonisolated static func performRemoteSMBProbe(
+        sharesSource: SharesMediaSource,
+        share: String,
+        path: String,
+        fileName: String,
+        fileSize: Int64,
+        ext: String,
+        onRegisterCancel: @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
 
         if SupportedMediaTypes.isImage(extension: ext) {
             // Read first 64 KB prefix: sufficient for EXIF header metadata
@@ -256,16 +318,20 @@ public final class MediaDetailStore {
             }.value
         } else if SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext) {
             // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 3.0s timeout
-            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: item.name)
+            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: fileName)
             let delegate = SMBAVAssetResourceLoaderDelegate(
                 client: sharesSource.client,
                 share: share,
                 path: path,
-                fileName: item.name,
-                fileSize: item.size
+                fileName: fileName,
+                fileSize: fileSize
             )
             let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
+            onRegisterCancel {
+                delegate.cancelAll()
+                asset.cancelLoading()
+            }
 
             defer {
                 delegate.cancelAll()
@@ -273,24 +339,14 @@ public final class MediaDetailStore {
                 asset.resourceLoader.setDelegate(nil, queue: nil)
             }
 
-            let dur = await withTaskGroup(of: Double?.self) { group in
-                group.addTask {
-                    try? await asset.load(.duration).seconds
+            let dur: Double? = await SMBVideoThumbnailLoader.cancelAVWithTimeout(
+                timeoutSeconds: 3.0,
+                onAbort: {
+                    delegate.cancelAll()
+                    asset.cancelLoading()
                 }
-                group.addTask {
-                    do {
-                        try await Task.sleep(for: .milliseconds(3000))
-                        // Cancel delegate and asset immediately on timeout to abort network I/O and unblock group join
-                        delegate.cancelAll()
-                        asset.cancelLoading()
-                    } catch {
-                        // Cancelled because duration load completed before timeout.
-                    }
-                    return nil
-                }
-                let first = (await group.next()).flatMap { $0 }
-                group.cancelAll()
-                return first
+            ) {
+                try? await asset.load(.duration).seconds
             }
             withExtendedLifetime(delegate) {}
 

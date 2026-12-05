@@ -6,6 +6,7 @@
 
 import Foundation
 import AVFoundation
+import Synchronization
 import Wappn
 #if canImport(UIKit)
 import UIKit
@@ -33,8 +34,29 @@ public actor SMBVideoThumbnailLoader {
 
     private let localLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
     private let smbLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
+    private var isPlaybackActive: Bool = false
+    private var activeSMBExtractionCancel: (@Sendable () -> Void)?
 
     public init() {}
+
+    /// Pauses or resumes new remote SMB thumbnail extractions while video playback is active,
+    /// immediately cancelling any in-flight SMB thumbnail extraction.
+    public func setPlaybackActive(_ active: Bool) {
+        isPlaybackActive = active
+        if active {
+            activeSMBExtractionCancel?()
+            activeSMBExtractionCancel = nil
+        }
+    }
+
+    private func setActiveSMBExtractionCancel(_ cancel: (@Sendable () -> Void)?) {
+        if isPlaybackActive {
+            cancel?()
+            activeSMBExtractionCancel = nil
+            return
+        }
+        activeSMBExtractionCancel = cancel
+    }
 
     #if canImport(UIKit)
     /// Generates or returns a cached thumbnail for a remote SMB video item.
@@ -215,6 +237,9 @@ public actor SMBVideoThumbnailLoader {
     ) async -> UIImage? {
         try? await smbLimiter.withPermit {
             guard !Task.isCancelled else { return nil as UIImage? }
+            if await self.isPlaybackActive {
+                return nil
+            }
             if let cached = await self.cachedThumbnail(forKey: request.cacheKey) {
                 return cached
             }
@@ -356,6 +381,12 @@ public actor SMBVideoThumbnailLoader {
         )
         let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
+        Task {
+            await SMBVideoThumbnailLoader.shared.setActiveSMBExtractionCancel {
+                delegate.cancelAll()
+                asset.cancelLoading()
+            }
+        }
 
         defer {
             delegate.cancelAll()
@@ -427,40 +458,13 @@ public actor SMBVideoThumbnailLoader {
         // Race the extraction against a timeout: AVFoundation can hang indefinitely on files it
         // cannot parse over a custom loader. The first child to finish wins and the other is
         // cancelled. `onAbort` additionally cancels in-flight SMB reads so the socket is freed.
-        return await raceWithTimeout(timeoutSeconds: timeoutSeconds, onAbort: onAbort) {
+        return await cancelAVWithTimeout(timeoutSeconds: timeoutSeconds, onAbort: onAbort) {
             await renderAVAssetFrame(
                 asset: asset,
                 maxDimension: maxDimension,
                 itemID: itemID,
                 sampleAttempt: sampleAttempt
             )
-        }
-    }
-
-    nonisolated static func raceWithTimeout<T: Sendable>(
-        timeoutSeconds: Double,
-        onAbort: (@Sendable () -> Void)? = nil,
-        operation: @escaping @Sendable () async -> T?
-    ) async -> T? {
-        guard !Task.isCancelled else { return nil }
-        return await withTaskGroup(of: T?.self) { group in
-            group.addTask {
-                await operation()
-            }
-
-            group.addTask {
-                do {
-                    try await Task.sleep(for: .seconds(timeoutSeconds))
-                    onAbort?()
-                } catch {
-                    // Cancelled because operation completed before timeout.
-                }
-                return nil
-            }
-
-            let firstResult = (await group.next()).flatMap { $0 }
-            group.cancelAll()
-            return firstResult
         }
     }
 
@@ -631,4 +635,80 @@ public actor SMBVideoThumbnailLoader {
 
     public func clearCache() {}
     #endif
+
+    nonisolated static func cancelAVWithTimeout<T: Sendable>(
+        timeoutSeconds: Double,
+        onAbort: (@Sendable () -> Void)? = nil,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        guard !Task.isCancelled else { return nil }
+
+        let state = Mutex<(
+            continuation: CheckedContinuation<T?, Never>?,
+            operationTask: Task<Void, Never>?,
+            timeoutTask: Task<Void, Never>?,
+            isFinished: Bool
+        )>((nil, nil, nil, false))
+
+        let finish: @Sendable (T?, Bool) -> Void = { value, shouldAbort in
+            let toResume = state.withLock { current -> CheckedContinuation<T?, Never>? in
+                guard !current.isFinished else { return nil }
+                current.isFinished = true
+                current.operationTask?.cancel()
+                current.timeoutTask?.cancel()
+                let cont = current.continuation
+                current.continuation = nil
+                return cont
+            }
+            if shouldAbort {
+                onAbort?()
+            }
+            toResume?.resume(returning: value)
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldCancelImmediately = state.withLock { current -> Bool in
+                    if current.isFinished || Task.isCancelled {
+                        current.isFinished = true
+                        return true
+                    }
+                    current.continuation = continuation
+                    return false
+                }
+                if shouldCancelImmediately {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let opTask = Task {
+                    let value = await operation()
+                    finish(value, false)
+                }
+                let timerTask = Task {
+                    do {
+                        try await Task.sleep(for: .seconds(timeoutSeconds))
+                        finish(nil, true)
+                    } catch {
+                        // Cancelled because operation completed or outer task was cancelled.
+                    }
+                }
+
+                let alreadyFinished = state.withLock { current -> Bool in
+                    if current.isFinished {
+                        return true
+                    }
+                    current.operationTask = opTask
+                    current.timeoutTask = timerTask
+                    return false
+                }
+                if alreadyFinished {
+                    opTask.cancel()
+                    timerTask.cancel()
+                }
+            }
+        } onCancel: {
+            finish(nil, true)
+        }
+    }
 }
