@@ -9,7 +9,7 @@ import Foundation
 /// Actor persisting resolved media detail strings (durations, resolutions, page counts)
 /// to disk with debounced atomic writes so folder re-entries avoid re-probing over SMB.
 public actor MediaDetailDiskStore {
-    private static let maxPersistedEntries = 5000
+    public static let maxPersistedEntries = 5000
 
     private let fileURL: URL
     private var pendingSaveTask: Task<Void, Never>?

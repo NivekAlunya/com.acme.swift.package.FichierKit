@@ -283,7 +283,10 @@ public actor SMBVideoThumbnailLoader {
                 fileName: request.fileName,
                 fileSize: resolvedSize,
                 maxDimension: request.maxDimension,
-                itemID: request.itemID
+                itemID: request.itemID,
+                onRegisterCancel: { [weak self] cancel in
+                    await self?.setActiveSMBExtractionCancel(cancel)
+                }
             )
         }
     }
@@ -303,7 +306,8 @@ public actor SMBVideoThumbnailLoader {
         maxDimension: CGFloat = standardMaxDimension,
         itemID: String? = nil,
         sampleAttempt: Int = 0,
-        preferVLC: Bool = false
+        preferVLC: Bool = false,
+        onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
     ) async -> UIImage? {
         guard fileSize > 0, !Task.isCancelled else { return nil }
         let ext = fileExtension(fileName: fileName, fallbackPath: path)
@@ -321,7 +325,8 @@ public actor SMBVideoThumbnailLoader {
                 client: client,
                 request: request,
                 timeoutSeconds: 5.0,
-                sampleAttempt: sampleAttempt
+                sampleAttempt: sampleAttempt,
+                onRegisterCancel: onRegisterCancel
             ) {
                 return nativeImage
             }
@@ -381,7 +386,8 @@ public actor SMBVideoThumbnailLoader {
         client: any SMBClientProtocol,
         request: SMBVideoThumbnailRequest,
         timeoutSeconds: Double,
-        sampleAttempt: Int = 0
+        sampleAttempt: Int = 0,
+        onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
     ) async -> UIImage? {
         guard !Task.isCancelled, request.fileSize > 0 else { return nil }
 
@@ -395,11 +401,9 @@ public actor SMBVideoThumbnailLoader {
         )
         let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
-        Task {
-            await SMBVideoThumbnailLoader.shared.setActiveSMBExtractionCancel {
-                delegate.cancelAll()
-                asset.cancelLoading()
-            }
+        await onRegisterCancel? {
+            delegate.cancelAll()
+            asset.cancelLoading()
         }
 
         defer {
@@ -424,6 +428,7 @@ public actor SMBVideoThumbnailLoader {
             delegate.cancelAll()
             asset.cancelLoading()
         }
+        await onRegisterCancel?(nil)
         // AVURLAsset only holds the resource-loader delegate weakly; keep delegate alive until extraction finishes.
         withExtendedLifetime(delegate) {}
         return result

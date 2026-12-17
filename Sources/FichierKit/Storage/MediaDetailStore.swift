@@ -225,6 +225,12 @@ public final class MediaDetailStore {
         if let result, !result.isEmpty {
             registerDetail(result, for: itemID)
             persistedDetails[diskKey] = result
+            if persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries {
+                let excess = persistedDetails.count - MediaDetailDiskStore.maxPersistedEntries
+                for key in persistedDetails.keys.prefix(excess) {
+                    persistedDetails.removeValue(forKey: key)
+                }
+            }
             let snapshot = persistedDetails
             Task { [diskStore] in
                 await diskStore.scheduleSave(snapshot)
@@ -319,8 +325,8 @@ public final class MediaDetailStore {
                 fileName: item.name,
                 fileSize: item.size,
                 ext: ext,
-                onRegisterCancel: { cancel in
-                    Task { @MainActor [weak self] in
+                onRegisterCancel: { [weak self] cancel in
+                    await MainActor.run {
                         self?.setActiveSMBProbeCancel(cancel)
                     }
                 }
@@ -335,7 +341,7 @@ public final class MediaDetailStore {
         fileName: String,
         fileSize: Int64,
         ext: String,
-        onRegisterCancel: @Sendable (@escaping @Sendable () -> Void) -> Void
+        onRegisterCancel: @Sendable ((@Sendable () -> Void)?) async -> Void
     ) async -> String? {
         guard !Task.isCancelled else { return nil }
 
@@ -369,7 +375,7 @@ public final class MediaDetailStore {
             )
             let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
-            onRegisterCancel {
+            await onRegisterCancel {
                 delegate.cancelAll()
                 asset.cancelLoading()
             }
@@ -389,6 +395,7 @@ public final class MediaDetailStore {
             ) {
                 try? await asset.load(.duration).seconds
             }
+            await onRegisterCancel(nil)
             withExtendedLifetime(delegate) {}
 
             if let dur, dur > 0 {
