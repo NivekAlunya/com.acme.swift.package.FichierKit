@@ -17,9 +17,12 @@ public final class ThumbnailPrefetchCoordinator {
     private let idleWatchdogTimeout: Duration
     private var activeScrollSources: Set<UUID> = []
     private var scrollIdleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var activeVisibleLoads: Int = 0
+    private var backgroundIdleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var idleWatchdogs: [UUID: Task<Void, Never>] = [:]
 
     private var isScrolling: Bool { !activeScrollSources.isEmpty }
+    private var isBackgroundIdle: Bool { !isScrolling && activeVisibleLoads == 0 }
 
     public init(idleWatchdogTimeout: Duration = .milliseconds(800)) {
         self.idleWatchdogTimeout = idleWatchdogTimeout
@@ -46,6 +49,27 @@ public final class ThumbnailPrefetchCoordinator {
             for waiter in waiters {
                 waiter.resume()
             }
+            resumeBackgroundWaitersIfIdle()
+        }
+    }
+
+    /// Marks an uncached visible cell thumbnail load as active so background pre-generation pauses.
+    public func beginVisibleLoad() {
+        activeVisibleLoads += 1
+    }
+
+    /// Marks an active visible cell thumbnail load as finished, resuming background pre-generation when idle.
+    public func endVisibleLoad() {
+        activeVisibleLoads = max(0, activeVisibleLoads - 1)
+        resumeBackgroundWaitersIfIdle()
+    }
+
+    private func resumeBackgroundWaitersIfIdle() {
+        guard isBackgroundIdle, !backgroundIdleWaiters.isEmpty else { return }
+        let waiters = Array(backgroundIdleWaiters.values)
+        backgroundIdleWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 
@@ -75,6 +99,29 @@ public final class ThumbnailPrefetchCoordinator {
             } onCancel: {
                 Task { @MainActor [weak self] in
                     if let waiter = self?.scrollIdleWaiters.removeValue(forKey: waiterID) {
+                        waiter.resume()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Suspends until scrolling is idle and all visible thumbnail loads have finished.
+    /// Returns immediately when already idle or if the task is cancelled.
+    public func waitUntilIdleForBackground() async {
+        while !isBackgroundIdle && !Task.isCancelled {
+            let waiterID = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if isBackgroundIdle || Task.isCancelled {
+                        continuation.resume()
+                    } else {
+                        backgroundIdleWaiters[waiterID] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    if let waiter = self?.backgroundIdleWaiters.removeValue(forKey: waiterID) {
                         waiter.resume()
                     }
                 }

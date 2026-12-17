@@ -88,4 +88,30 @@ struct ThumbnailPrefetchCoordinatorTests {
         await waiter.value
         #expect(completed == true)
     }
+
+    @Test("Background waiter suspends until scrolling is idle and visible loads finish")
+    @MainActor
+    func backgroundWaiterWaitsForScrollAndVisibleLoads() async {
+        let coordinator = ThumbnailPrefetchCoordinator()
+        var completed = false
+
+        coordinator.beginVisibleLoad()
+        coordinator.setScrolling(true)
+
+        let waiter = Task { @MainActor in
+            await coordinator.waitUntilIdleForBackground()
+            completed = true
+        }
+
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(completed == false)
+
+        coordinator.setScrolling(false)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(completed == false)
+
+        coordinator.endVisibleLoad()
+        await waiter.value
+        #expect(completed == true)
+    }
 }

@@ -251,4 +251,45 @@ struct MediaDetailStoreTests {
         #expect(r2 == nil)
         #expect(r3 == nil)
     }
+
+    @Test("MediaDetailDiskStore persistenceKey survives external folder moves and reloads snapshot")
+    @MainActor
+    func testDiskPersistenceSurvivesExternalMove() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let original = MediaSourceItem(
+            id: "conn-1|Share::/Inbox/clip.mp4",
+            name: "clip.mp4",
+            path: "/Inbox/clip.mp4",
+            type: .video,
+            size: 1_024_000,
+            modifiedDate: modDate,
+            sourceID: "conn-1",
+            smbShare: "Share",
+            smbPath: "/Inbox/clip.mp4"
+        )
+        let moved = MediaSourceItem(
+            id: "conn-1|Share::/Archive/clip.mp4",
+            name: "clip.mp4",
+            path: "/Archive/clip.mp4",
+            type: .video,
+            size: 1_024_000,
+            modifiedDate: modDate,
+            sourceID: "conn-1",
+            smbShare: "Share",
+            smbPath: "/Archive/clip.mp4"
+        )
+
+        #expect(MediaDetailDiskStore.persistenceKey(for: original) == MediaDetailDiskStore.persistenceKey(for: moved))
+
+        let writer = MediaDetailDiskStore(fileURL: tempURL)
+        await writer.scheduleSave([MediaDetailDiskStore.persistenceKey(for: original): "12:34"])
+        try? await Task.sleep(for: .milliseconds(650))
+
+        let reloadedStore = MediaDetailStore(diskFileURL: tempURL)
+        #expect(reloadedStore.cachedDetail(for: moved) == "12:34")
+    }
 }

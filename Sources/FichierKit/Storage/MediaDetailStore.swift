@@ -56,13 +56,25 @@ public final class MediaDetailStore {
     /// Bounds concurrent remote SMB detail probes so grid cells do not flood `mediaserverd` or SMB.
     private let smbProbeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
 
+    /// Disk persistence actor for resolved durations, resolutions, and page counts.
+    private let diskStore: MediaDetailDiskStore
+
+    /// In-memory mirror of persisted detail strings keyed by `MediaDetailDiskStore.persistenceKey(for:)`.
+    private var persistedDetails: [String: String]
+
+    /// Keys that failed or timed out during this session so folder re-entries don't repeatedly re-probe them.
+    private var failedKeys: Set<String> = []
+
     /// Indicates whether active video playback is running, pausing new remote SMB detail probes.
     public private(set) var isPlaybackActive: Bool = false
 
     /// Cancels the currently active remote SMB probe when playback starts.
     private var activeSMBProbeCancel: (@Sendable () -> Void)?
 
-    public init() {}
+    public init(diskFileURL: URL? = nil) {
+        self.diskStore = MediaDetailDiskStore(fileURL: diskFileURL)
+        self.persistedDetails = MediaDetailDiskStore.loadSnapshot(from: diskFileURL)
+    }
 
     /// Updates whether video playback is currently active so remote SMB detail probes yield to playback.
     public func setPlaybackActive(_ active: Bool) {
@@ -87,6 +99,19 @@ public final class MediaDetailStore {
     /// Returns the cached media detail string immediately if available in memory.
     public func cachedDetail(for itemID: String) -> String? {
         cache.object(forKey: itemID as NSString) as String?
+    }
+
+    /// Returns the cached media detail string from memory or persisted disk cache, promoting disk hits to memory.
+    public func cachedDetail(for item: MediaSourceItem) -> String? {
+        if let inMemory = cachedDetail(for: item.id) {
+            return inMemory
+        }
+        let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
+        if let persisted = persistedDetails[diskKey] {
+            registerDetail(persisted, for: item.id)
+            return persisted
+        }
+        return nil
     }
 
     /// Returns the pixel resolution (width * height) if resolved and cached for the item ID.
@@ -149,12 +174,17 @@ public final class MediaDetailStore {
         revision &+= 1
     }
 
-    /// Clears all cached media detail records.
+    /// Clears all cached media detail records from memory and disk.
     public func clearCache() {
         cache.removeAllObjects()
         parsedResolutionCache.removeAllObjects()
         parsedDurationCache.removeAllObjects()
+        persistedDetails.removeAll()
+        failedKeys.removeAll()
         revision &+= 1
+        Task { [diskStore] in
+            await diskStore.clear()
+        }
     }
 
     // MARK: - Asynchronous Resolution
@@ -167,8 +197,12 @@ public final class MediaDetailStore {
         for item: MediaSourceItem,
         resolver: (any MediaSourceResolverProtocol)? = nil
     ) async -> String? {
-        if let cached = cachedDetail(for: item.id) {
+        if let cached = cachedDetail(for: item) {
             return cached
+        }
+        let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
+        if failedKeys.contains(diskKey) {
+            return nil
         }
 
         let itemID = item.id
@@ -190,6 +224,13 @@ public final class MediaDetailStore {
 
         if let result, !result.isEmpty {
             registerDetail(result, for: itemID)
+            persistedDetails[diskKey] = result
+            let snapshot = persistedDetails
+            Task { [diskStore] in
+                await diskStore.scheduleSave(snapshot)
+            }
+        } else if !Task.isCancelled {
+            failedKeys.insert(diskKey)
         }
 
         return result
@@ -340,7 +381,7 @@ public final class MediaDetailStore {
             }
 
             let dur: Double? = await SMBVideoThumbnailLoader.cancelAVWithTimeout(
-                timeoutSeconds: 3.0,
+                timeoutSeconds: 6.0,
                 onAbort: {
                     delegate.cancelAll()
                     asset.cancelLoading()
