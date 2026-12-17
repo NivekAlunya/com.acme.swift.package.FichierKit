@@ -27,6 +27,75 @@ struct MediaCacheManagerTests {
         #expect(videoA != videoB)
     }
 
+    @Test("Metadata fingerprint thumbnailKey stays identical across folder moves")
+    func fingerprintKeysSurviveExternalMove() {
+        let manager = MediaCacheManager()
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let beforeMove = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Inbox/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        let afterMove = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+
+        #expect(beforeMove == afterMove)
+
+        let modified = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 8192,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(modified != afterMove)
+
+        let datelessA = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Inbox/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: nil,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        let datelessB = manager.thumbnailKey(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: nil,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(datelessA != datelessB)
+
+        let urls = manager.thumbnailURLs(
+            for: "Photos",
+            path: "/Archive/2026/pic.jpg",
+            name: "pic.jpg",
+            size: 4096,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: "conn-1"
+        )
+        #expect(urls.count == 1)
+    }
+
     #if canImport(UIKit)
     @Test("saveThumbnailAsync and getThumbnailAsync persist and retrieve thumbnail image")
     func saveAndLoadThumbnailAsync() async {
@@ -60,6 +129,45 @@ struct MediaCacheManagerTests {
         task.cancel()
         let result = await task.value
         #expect(result == nil)
+    }
+
+    @Test("SMBImageLoader hasCachedThumbnail finds fingerprinted disk thumbnails")
+    func testSMBImageLoaderHasCachedThumbnailUsesFingerprint() async {
+        let share = "Photos_\(UUID().uuidString)"
+        let connID = "conn-\(UUID().uuidString)"
+        let path = "/Inbox/sample.jpg"
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let fileSize: Int64 = 12_345
+
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
+            for: share,
+            path: "Inbox/sample.jpg",
+            name: "sample.jpg",
+            size: fileSize,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: connID
+        )
+        let targetURL = MediaCacheManager.shared.thumbnailsDirectory.appendingPathComponent("\(diskKey).jpg")
+        defer { try? FileManager.default.removeItem(at: targetURL) }
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
+
+        let loader = SMBImageLoader()
+        let found = await loader.hasCachedThumbnail(
+            sourceID: connID,
+            share: share,
+            path: path,
+            fileName: "sample.jpg",
+            fileSize: fileSize,
+            modifiedDate: modDate,
+            targetSize: CGSize(width: 180, height: 180)
+        )
+        #expect(found)
     }
     #endif
 }

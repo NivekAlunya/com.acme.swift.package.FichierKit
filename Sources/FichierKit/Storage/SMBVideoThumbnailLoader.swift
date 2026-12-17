@@ -6,6 +6,7 @@
 
 import Foundation
 import AVFoundation
+import Synchronization
 import Wappn
 #if canImport(UIKit)
 import UIKit
@@ -33,8 +34,29 @@ public actor SMBVideoThumbnailLoader {
 
     private let localLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
     private let smbLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
+    private var isPlaybackActive: Bool = false
+    private var activeSMBExtractionCancel: (@Sendable () -> Void)?
 
     public init() {}
+
+    /// Pauses or resumes new remote SMB thumbnail extractions while video playback is active,
+    /// immediately cancelling any in-flight SMB thumbnail extraction.
+    public func setPlaybackActive(_ active: Bool) {
+        isPlaybackActive = active
+        if active {
+            activeSMBExtractionCancel?()
+            activeSMBExtractionCancel = nil
+        }
+    }
+
+    private func setActiveSMBExtractionCancel(_ cancel: (@Sendable () -> Void)?) {
+        if isPlaybackActive {
+            cancel?()
+            activeSMBExtractionCancel = nil
+            return
+        }
+        activeSMBExtractionCancel = cancel
+    }
 
     #if canImport(UIKit)
     /// Generates or returns a cached thumbnail for a remote SMB video item.
@@ -44,6 +66,7 @@ public actor SMBVideoThumbnailLoader {
         path: String,
         fileName: String,
         fileSize: Int64,
+        modifiedDate: Date? = nil,
         targetSize: CGSize = CGSize(width: 380, height: 260),
         resolver: any MediaSourceResolverProtocol = DefaultMediaSourceResolver.shared,
         itemID: String? = nil
@@ -58,6 +81,21 @@ public actor SMBVideoThumbnailLoader {
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|vidthumb|\(Int(maxDimension))"
         if let cached = cachedThumbnail(forKey: cacheKey) {
             return cached
+        }
+
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
+            for: share,
+            path: normalizedPath,
+            name: fileName,
+            size: fileSize,
+            modifiedDate: modifiedDate,
+            isVideo: true,
+            dimension: maxDimension,
+            connectionID: sourceID
+        )
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(for: diskKey) {
+            storeThumbnail(diskCached, forKey: cacheKey)
+            return diskCached
         }
 
         // Brief debounce to avoid saturating SMB sockets when rapidly scrolling down a folder.
@@ -85,6 +123,9 @@ public actor SMBVideoThumbnailLoader {
 
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
+            Task(priority: .utility) {
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
+            }
         }
 
         return image
@@ -106,9 +147,20 @@ public actor SMBVideoThumbnailLoader {
         }
 
         let maxDimension = Self.canonicalDimension(for: targetSize)
-        let cacheKey = "local|\(localURL.standardizedFileURL.path)|vidthumb|\(Int(maxDimension))"
+        let standardizedPath = localURL.standardizedFileURL.path
+        let cacheKey = "local|\(standardizedPath)|vidthumb|\(Int(maxDimension))"
         if let cached = cachedThumbnail(forKey: cacheKey) {
             return cached
+        }
+
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
+            for: "",
+            path: standardizedPath,
+            dimension: maxDimension
+        )
+        if let diskCached = await MediaCacheManager.shared.getThumbnailAsync(for: diskKey) {
+            storeThumbnail(diskCached, forKey: cacheKey)
+            return diskCached
         }
 
         let image = try? await localLimiter.withPermit {
@@ -126,6 +178,9 @@ public actor SMBVideoThumbnailLoader {
 
         if let image, !Task.isCancelled {
             storeThumbnail(image, forKey: cacheKey)
+            Task(priority: .utility) {
+                await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
+            }
         }
 
         return image
@@ -140,19 +195,47 @@ public actor SMBVideoThumbnailLoader {
         thumbnailCache.object(forKey: key as NSString)
     }
 
-    /// Checks if a thumbnail is already cached in memory for an SMB video item.
-    public func hasCachedThumbnail(sourceID: String, share: String, path: String, targetSize: CGSize) -> Bool {
+    /// Checks if a thumbnail is already cached in memory or on disk for an SMB video item.
+    public func hasCachedThumbnail(
+        sourceID: String,
+        share: String,
+        path: String,
+        fileName: String? = nil,
+        fileSize: Int64 = 0,
+        modifiedDate: Date? = nil,
+        targetSize: CGSize
+    ) -> Bool {
         let maxDimension = Self.canonicalDimension(for: targetSize)
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|vidthumb|\(Int(maxDimension))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
+        return MediaCacheManager.shared
+            .thumbnailURLs(
+                for: share,
+                path: normalizedPath,
+                name: resolvedName,
+                size: fileSize,
+                modifiedDate: modifiedDate,
+                isVideo: true,
+                connectionID: sourceID
+            )
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Checks if a thumbnail is already cached in memory for a local video file URL.
+    /// Checks if a thumbnail is already cached in memory or on disk for a local video file URL.
     public func hasCachedLocalThumbnail(url: URL, targetSize: CGSize) -> Bool {
         let maxDimension = Self.canonicalDimension(for: targetSize)
-        let cacheKey = "local|\(url.standardizedFileURL.path)|vidthumb|\(Int(maxDimension))"
-        return cachedThumbnail(forKey: cacheKey) != nil
+        let standardizedPath = url.standardizedFileURL.path
+        let cacheKey = "local|\(standardizedPath)|vidthumb|\(Int(maxDimension))"
+        if cachedThumbnail(forKey: cacheKey) != nil {
+            return true
+        }
+        return MediaCacheManager.shared
+            .thumbnailURLs(for: "", path: standardizedPath)
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
@@ -168,6 +251,9 @@ public actor SMBVideoThumbnailLoader {
     ) async -> UIImage? {
         try? await smbLimiter.withPermit {
             guard !Task.isCancelled else { return nil as UIImage? }
+            if await self.isPlaybackActive {
+                return nil
+            }
             if let cached = await self.cachedThumbnail(forKey: request.cacheKey) {
                 return cached
             }
@@ -197,7 +283,10 @@ public actor SMBVideoThumbnailLoader {
                 fileName: request.fileName,
                 fileSize: resolvedSize,
                 maxDimension: request.maxDimension,
-                itemID: request.itemID
+                itemID: request.itemID,
+                onRegisterCancel: { [weak self] cancel in
+                    await self?.setActiveSMBExtractionCancel(cancel)
+                }
             )
         }
     }
@@ -217,7 +306,8 @@ public actor SMBVideoThumbnailLoader {
         maxDimension: CGFloat = standardMaxDimension,
         itemID: String? = nil,
         sampleAttempt: Int = 0,
-        preferVLC: Bool = false
+        preferVLC: Bool = false,
+        onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
     ) async -> UIImage? {
         guard fileSize > 0, !Task.isCancelled else { return nil }
         let ext = fileExtension(fileName: fileName, fallbackPath: path)
@@ -235,7 +325,8 @@ public actor SMBVideoThumbnailLoader {
                 client: client,
                 request: request,
                 timeoutSeconds: 5.0,
-                sampleAttempt: sampleAttempt
+                sampleAttempt: sampleAttempt,
+                onRegisterCancel: onRegisterCancel
             ) {
                 return nativeImage
             }
@@ -295,7 +386,8 @@ public actor SMBVideoThumbnailLoader {
         client: any SMBClientProtocol,
         request: SMBVideoThumbnailRequest,
         timeoutSeconds: Double,
-        sampleAttempt: Int = 0
+        sampleAttempt: Int = 0,
+        onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
     ) async -> UIImage? {
         guard !Task.isCancelled, request.fileSize > 0 else { return nil }
 
@@ -309,6 +401,10 @@ public actor SMBVideoThumbnailLoader {
         )
         let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
+        await onRegisterCancel? {
+            delegate.cancelAll()
+            asset.cancelLoading()
+        }
 
         defer {
             delegate.cancelAll()
@@ -332,6 +428,7 @@ public actor SMBVideoThumbnailLoader {
             delegate.cancelAll()
             asset.cancelLoading()
         }
+        await onRegisterCancel?(nil)
         // AVURLAsset only holds the resource-loader delegate weakly; keep delegate alive until extraction finishes.
         withExtendedLifetime(delegate) {}
         return result
@@ -380,40 +477,13 @@ public actor SMBVideoThumbnailLoader {
         // Race the extraction against a timeout: AVFoundation can hang indefinitely on files it
         // cannot parse over a custom loader. The first child to finish wins and the other is
         // cancelled. `onAbort` additionally cancels in-flight SMB reads so the socket is freed.
-        return await raceWithTimeout(timeoutSeconds: timeoutSeconds, onAbort: onAbort) {
+        return await cancelAVWithTimeout(timeoutSeconds: timeoutSeconds, onAbort: onAbort) {
             await renderAVAssetFrame(
                 asset: asset,
                 maxDimension: maxDimension,
                 itemID: itemID,
                 sampleAttempt: sampleAttempt
             )
-        }
-    }
-
-    nonisolated static func raceWithTimeout<T: Sendable>(
-        timeoutSeconds: Double,
-        onAbort: (@Sendable () -> Void)? = nil,
-        operation: @escaping @Sendable () async -> T?
-    ) async -> T? {
-        guard !Task.isCancelled else { return nil }
-        return await withTaskGroup(of: T?.self) { group in
-            group.addTask {
-                await operation()
-            }
-
-            group.addTask {
-                do {
-                    try await Task.sleep(for: .seconds(timeoutSeconds))
-                    onAbort?()
-                } catch {
-                    // Cancelled because operation completed before timeout.
-                }
-                return nil
-            }
-
-            let firstResult = (await group.next()).flatMap { $0 }
-            group.cancelAll()
-            return firstResult
         }
     }
 
@@ -584,4 +654,80 @@ public actor SMBVideoThumbnailLoader {
 
     public func clearCache() {}
     #endif
+
+    nonisolated static func cancelAVWithTimeout<T: Sendable>(
+        timeoutSeconds: Double,
+        onAbort: (@Sendable () -> Void)? = nil,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        guard !Task.isCancelled else { return nil }
+
+        let state = Mutex<(
+            continuation: CheckedContinuation<T?, Never>?,
+            operationTask: Task<Void, Never>?,
+            timeoutTask: Task<Void, Never>?,
+            isFinished: Bool
+        )>((nil, nil, nil, false))
+
+        let finish: @Sendable (T?, Bool) -> Void = { value, shouldAbort in
+            let toResume = state.withLock { current -> CheckedContinuation<T?, Never>? in
+                guard !current.isFinished else { return nil }
+                current.isFinished = true
+                current.operationTask?.cancel()
+                current.timeoutTask?.cancel()
+                let cont = current.continuation
+                current.continuation = nil
+                return cont
+            }
+            if shouldAbort {
+                onAbort?()
+            }
+            toResume?.resume(returning: value)
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldCancelImmediately = state.withLock { current -> Bool in
+                    if current.isFinished || Task.isCancelled {
+                        current.isFinished = true
+                        return true
+                    }
+                    current.continuation = continuation
+                    return false
+                }
+                if shouldCancelImmediately {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let opTask = Task {
+                    let value = await operation()
+                    finish(value, false)
+                }
+                let timerTask = Task {
+                    do {
+                        try await Task.sleep(for: .seconds(timeoutSeconds))
+                        finish(nil, true)
+                    } catch {
+                        // Cancelled because operation completed or outer task was cancelled.
+                    }
+                }
+
+                let alreadyFinished = state.withLock { current -> Bool in
+                    if current.isFinished {
+                        return true
+                    }
+                    current.operationTask = opTask
+                    current.timeoutTask = timerTask
+                    return false
+                }
+                if alreadyFinished {
+                    opTask.cancel()
+                    timerTask.cancel()
+                }
+            }
+        } onCancel: {
+            finish(nil, true)
+        }
+    }
 }

@@ -116,15 +116,15 @@ public actor VLCVideoThumbnailActor {
         watchdogTasks.removeValue(forKey: id)?.cancel()
         let startTask = startTasks.removeValue(forKey: id)
         startTask?.cancel()
+        if let continuation = pendingRequests.removeValue(forKey: id) {
+            continuation.resume(returning: image)
+        }
         guard let session = activeSessions.removeValue(forKey: id) else {
             return
         }
 
         await startTask?.value
         await session.cancel()
-        if let continuation = pendingRequests.removeValue(forKey: id) {
-            continuation.resume(returning: image)
-        }
     }
     #else
     public init() {}

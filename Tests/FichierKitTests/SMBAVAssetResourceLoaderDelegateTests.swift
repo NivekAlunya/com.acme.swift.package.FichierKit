@@ -75,4 +75,16 @@ struct SMBAVAssetResourceLoaderDelegateTests {
         let ranges = await client.recordedRanges
         #expect(!ranges.isEmpty)
     }
+
+    @Test("Adaptive native forward buffer and chunk size scale for large files")
+    func testAdaptiveNativeBufferAndChunkSizing() {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedForwardBufferDuration(forFileSize: 500 * 1024 * 1024) == 2.0)
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedForwardBufferDuration(forFileSize: 2 * oneGiB) == 3.0)
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedForwardBufferDuration(forFileSize: 6 * oneGiB) == 4.0)
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedForwardBufferDuration(forFileSize: 20 * oneGiB) == 5.0)
+
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedChunkSize(forFileSize: 2 * oneGiB) == 2 * 1024 * 1024)
+        #expect(SMBAVAssetResourceLoaderDelegate.recommendedChunkSize(forFileSize: 20 * oneGiB) == 4 * 1024 * 1024)
+    }
 }

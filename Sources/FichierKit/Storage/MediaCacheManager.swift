@@ -123,93 +123,116 @@ nonisolated public final class MediaCacheManager: Sendable {
         return hash.map { String(format: "%02x", $0) }.joined()
     }
     
-    /// Resolves primary, legacy, and fallback lookup keys for thumbnail cache reads.
-    ///
-    /// - Parameters:
-    ///   - shareName: Storage root or share name.
-    ///   - path: Canonical path to the item.
-    ///   - dimension: Target display dimension.
-    ///   - connectionID: Scoped connection profile ID.
-    /// - Returns: A tuple of primary, unscoped fallback, and dimension-specific legacy keys.
-    public func thumbnailKeys(
+    /// Computes a path-independent SHA-256 cache key from file metadata (`name`, `size`, `modifiedDate`)
+    /// so thumbnails survive external file moves across folders on the same share or storage root.
+    public func fingerprintKey(
+        for shareName: String,
+        name: String,
+        size: Int64,
+        modifiedDate: Date,
+        isVideo: Bool = false,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
+        connectionID: String = ""
+    ) -> String {
+        let modifiedSeconds = Int64(modifiedDate.timeIntervalSince1970)
+        let videoTag: String
+        #if DEBUG
+        videoTag = isVideo ? "_vidstream_v14" : ""
+        #else
+        videoTag = isVideo ? "_vid" : ""
+        #endif
+        let raw = "\(connectionID)|\(shareName)::\(name)|\(size)|\(modifiedSeconds)\(videoTag)_\(Int(dimension))"
+        let hash = SHA256.hash(data: Data(raw.utf8))
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Resolves the canonical thumbnail cache key for a path-based item.
+    public func thumbnailKey(
         for shareName: String,
         path: String,
         dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         connectionID: String = ""
-    ) -> (primary: String, fallback: String?, legacyDimensionKey: String?) {
-        let standardDim = Self.standardThumbnailDimension
-        let primary = cacheKey(for: shareName, path: path, dimension: standardDim, connectionID: connectionID)
-        let fallback = !connectionID.isEmpty ? cacheKey(for: shareName, path: path, dimension: standardDim, connectionID: "") : nil
-        let legacyDimKey = (Int(dimension) != Int(standardDim)) ? cacheKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID) : nil
-        return (primary, fallback, legacyDimKey)
-    }
-    
-    /// Resolves all candidate on-disk URLs where a thumbnail could exist.
-    public func thumbnailURLs(for shareName: String, path: String, connectionID: String = "") -> [URL] {
-        let (photoDiskKey, photoFallbackKey, photoLegacyKey) = thumbnailKeys(
+    ) -> String {
+        cacheKey(
             for: shareName,
             path: path,
             dimension: Self.standardThumbnailDimension,
             connectionID: connectionID
         )
-        return [photoDiskKey, photoFallbackKey, photoLegacyKey].compactMap { $0 }.map {
-            thumbnailsDirectory.appendingPathComponent("\($0).jpg")
-        }
     }
-    
+
+    /// Resolves the thumbnail cache key using a path-independent content fingerprint when `size > 0`
+    /// and `modifiedDate != nil`, falling back to a path-based key only when metadata is unavailable.
+    public func thumbnailKey(
+        for shareName: String,
+        path: String,
+        name: String,
+        size: Int64,
+        modifiedDate: Date?,
+        isVideo: Bool = false,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
+        connectionID: String = ""
+    ) -> String {
+        guard size > 0, let modifiedDate, !name.isEmpty else {
+            return thumbnailKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID)
+        }
+        return fingerprintKey(
+            for: shareName,
+            name: name,
+            size: size,
+            modifiedDate: modifiedDate,
+            isVideo: isVideo,
+            dimension: Self.standardThumbnailDimension,
+            connectionID: connectionID
+        )
+    }
+
+    /// Resolves the on-disk URL for a path-based thumbnail key.
+    public func thumbnailURLs(for shareName: String, path: String, connectionID: String = "") -> [URL] {
+        let key = thumbnailKey(for: shareName, path: path, connectionID: connectionID)
+        return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
+    }
+
+    /// Resolves the on-disk URL for a thumbnail using its metadata fingerprint when available.
+    public func thumbnailURLs(
+        for shareName: String,
+        path: String,
+        name: String,
+        size: Int64,
+        modifiedDate: Date?,
+        isVideo: Bool = false,
+        connectionID: String = ""
+    ) -> [URL] {
+        let key = thumbnailKey(
+            for: shareName,
+            path: path,
+            name: name,
+            size: size,
+            modifiedDate: modifiedDate,
+            isVideo: isVideo,
+            connectionID: connectionID
+        )
+        return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
+    }
+
     // MARK: - Thumbnail Disk Cache Operations
-    
+
     #if canImport(UIKit)
     /// Synchronously retrieves a cached thumbnail image from disk.
     ///
-    /// Checks primary key, and automatically migrates legacy unscoped keys if discovered.
-    ///
-    /// - Parameters:
-    ///   - key: The primary SHA-256 key.
-    ///   - fallbackKey: Legacy unscoped key.
-    ///   - legacyKey: Dimension-specific key.
+    /// - Parameter key: The primary SHA-256 key.
     /// - Returns: Decoded `UIImage`, or `nil` if not cached.
-    public func getThumbnail(for key: String, fallbackKey: String? = nil, legacyKey: String? = nil) -> UIImage? {
+    public func getThumbnail(for key: String) -> UIImage? {
         let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        if fileManager.fileExists(atPath: fileURL.path),
-           let data = try? Data(contentsOf: fileURL),
-           let image = UIImage(data: data) {
-            return image
+        guard fileManager.fileExists(atPath: fileURL.path),
+              let data = try? Data(contentsOf: fileURL),
+              let image = UIImage(data: data) else {
+            return nil
         }
-        
-        // Fallback to legacy key and migrate file to new scoped key atomically
-        if let fallbackKey, fallbackKey != key {
-            let legacyURL = thumbnailsDirectory.appendingPathComponent("\(fallbackKey).jpg")
-            if fileManager.fileExists(atPath: legacyURL.path),
-               let data = try? Data(contentsOf: legacyURL),
-               let image = UIImage(data: data) {
-                if !fileManager.fileExists(atPath: fileURL.path) {
-                    do {
-                        try fileManager.moveItem(at: legacyURL, to: fileURL)
-                    } catch {
-                        logw("Failed to migrate legacy cached thumbnail \(legacyURL.lastPathComponent): \(error.localizedDescription)")
-                    }
-                } else {
-                    try? fileManager.removeItem(at: legacyURL)
-                }
-                return image
-            }
-        }
-        
-        // Fallback to older dimension-specific cache (e.g. 140, 200, 280) if standard 420 hasn't been generated yet
-        if let legacyKey, legacyKey != key, legacyKey != fallbackKey {
-            let legacyURL = thumbnailsDirectory.appendingPathComponent("\(legacyKey).jpg")
-            if fileManager.fileExists(atPath: legacyURL.path),
-               let data = try? Data(contentsOf: legacyURL),
-               let image = UIImage(data: data) {
-                return image
-            }
-        }
-        
-        return nil
+        return image
     }
     #endif
-    
+
     /// Checks whether a cached thumbnail file exists on local disk for the given key.
     ///
     /// - Parameter key: The SHA-256 cache key.
@@ -218,30 +241,14 @@ nonisolated public final class MediaCacheManager: Sendable {
         let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
         return fileManager.fileExists(atPath: fileURL.path)
     }
-    
+
     #if canImport(UIKit)
     /// Asynchronously retrieves a cached thumbnail from disk off the caller's executor via `MediaDiskCacheActor`.
-    public func getThumbnailAsync(for key: String, fallbackKey: String? = nil, legacyKey: String? = nil) async -> UIImage? {
+    public func getThumbnailAsync(for key: String) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
         let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        if let data = await diskActor.readData(from: fileURL), let image = UIImage(data: data) {
-            return image
-        }
-        guard !Task.isCancelled else { return nil }
-        if let fallbackKey {
-            let fallbackURL = thumbnailsDirectory.appendingPathComponent("\(fallbackKey).jpg")
-            if let data = await diskActor.readData(from: fallbackURL), let image = UIImage(data: data) {
-                return image
-            }
-        }
-        guard !Task.isCancelled else { return nil }
-        if let legacyKey, legacyKey != key, legacyKey != fallbackKey {
-            let legacyURL = thumbnailsDirectory.appendingPathComponent("\(legacyKey).jpg")
-            if let data = await diskActor.readData(from: legacyURL), let image = UIImage(data: data) {
-                return image
-            }
-        }
-        return nil
+        guard let data = await diskActor.readData(from: fileURL) else { return nil }
+        return UIImage(data: data)
     }
     
     /// Writes an image thumbnail to disk as an atomic JPEG file (82% compression quality).

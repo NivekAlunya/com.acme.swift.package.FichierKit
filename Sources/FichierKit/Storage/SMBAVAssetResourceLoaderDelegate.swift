@@ -7,6 +7,7 @@
 import Foundation
 import AVFoundation
 import UniformTypeIdentifiers
+import Wappn
 
 /// `AVAssetResourceLoaderDelegate` streaming native video byte ranges on demand from an `SMBClientProtocol`
 /// over the custom `smbstream://` URL scheme without local HTTP loopback sockets or disk buffering.
@@ -49,6 +50,27 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         let ext = (fileName as NSString).pathExtension
         let safeExt = ext.isEmpty ? "mp4" : ext
         return URL(string: "\(scheme)://stream/\(UUID().uuidString).\(safeExt)") ?? URL(fileURLWithPath: "/")
+    }
+
+    /// Returns a recommended `AVPlayerItem.preferredForwardBufferDuration` in seconds scaled to file size.
+    public static func recommendedForwardBufferDuration(forFileSize bytes: Int64) -> TimeInterval {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        if bytes >= 10 * oneGiB {
+            return 5.0
+        }
+        if bytes >= 4 * oneGiB {
+            return 4.0
+        }
+        if bytes >= oneGiB {
+            return 3.0
+        }
+        return 2.0
+    }
+
+    /// Returns a recommended SMB read `chunkSize` in bytes scaled to file size.
+    public static func recommendedChunkSize(forFileSize bytes: Int64) -> Int {
+        let fourGiB: Int64 = 4 * 1024 * 1024 * 1024
+        return bytes >= fourGiB ? 4 * 1024 * 1024 : 2 * 1024 * 1024
     }
 
     public func resourceLoader(
@@ -123,6 +145,12 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         let tracker = self.taskTracker
         // Identify the request by object identity so `didCancel` can find and cancel the matching task.
         let requestID = ObjectIdentifier(loadingRequest)
+        let reqLength = targetEnd - startOffset
+        #if DEBUG
+        let startedAt = ContinuousClock.now
+        let toEnd = dataRequest.requestsAllDataToEndOfResource
+        logi("[AVLoader] start off=\(startOffset) len=\(reqLength) toEnd=\(toEnd)")
+        #endif
 
         // Read in `chunkSize` pieces and feed each to `respond(with:)` so playback can start before
         // the full range is read. The loop re-checks cancellation after every await; finishing a
@@ -135,7 +163,20 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                         targetEnd: targetEnd,
                         loadingRequest: loadingRequest,
                         dataRequest: dataRequest
-                    ) else { return }
+                    ) else {
+                        #if DEBUG
+                        let d = startedAt.duration(to: .now)
+                        let ms = Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+                        logi("[AVLoader] cancelled off=\(startOffset) len=\(reqLength) after=\(ms)ms")
+                        #endif
+                        return
+                    }
+
+                    #if DEBUG
+                    let d = startedAt.duration(to: .now)
+                    let ms = Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000)
+                    logi("[AVLoader] done off=\(startOffset) read=\(result.currentOffset - startOffset) eof=\(result.reachedPrematureEOF) in \(ms)ms")
+                    #endif
 
                     self.finishLoadingRequest(
                         loadingRequest,
@@ -144,6 +185,9 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                         reachedPrematureEOF: result.reachedPrematureEOF
                     )
                 } catch {
+                    if !(error is CancellationError) {
+                        logw("[AVLoader] error off=\(startOffset) len=\(reqLength): \(error.localizedDescription)")
+                    }
                     if !loadingRequest.isCancelled && !loadingRequest.isFinished {
                         loadingRequest.finishLoading(with: error)
                     }

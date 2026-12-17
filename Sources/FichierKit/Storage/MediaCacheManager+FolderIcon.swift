@@ -48,11 +48,42 @@ extension MediaCacheManager {
         )
     }
 
+    /// Cache key for a fallback folder icon propagated from a nested subfolder.
+    public func subfolderFallbackFolderIconKey(
+        shareName: String,
+        folderPath: String,
+        connectionID: String = ""
+    ) -> String {
+        let normalized = Self.normalizedFolderPath(folderPath)
+        return cacheKey(
+            for: shareName,
+            path: "\(normalized)_foldericon_sub_v2",
+            dimension: Self.standardThumbnailDimension,
+            connectionID: connectionID
+        )
+    }
+
     /// Returns the parent folder path of an item path (empty string for root-level items).
     public static func parentFolderPath(of itemPath: String) -> String {
         let normalized = normalizedFolderPath(itemPath)
         guard let slash = normalized.lastIndex(of: "/") else { return "" }
         return String(normalized[..<slash])
+    }
+
+    /// Returns all ancestor folder paths above `folderPath`, ordered nearest-first and including the root (`""`).
+    public static func ancestorFolderPaths(of folderPath: String) -> [String] {
+        var ancestors: [String] = []
+        var current = normalizedFolderPath(folderPath)
+        let maxDepth = 32
+
+        while ancestors.count < maxDepth, !current.isEmpty {
+            let parent = parentFolderPath(of: current)
+            guard parent != current else { break }
+            ancestors.append(parent)
+            current = parent
+        }
+
+        return ancestors
     }
 
     private static let pathSlashSet = CharacterSet(charactersIn: "/")
@@ -87,6 +118,13 @@ extension MediaCacheManager {
             connectionID: connectionID,
             isVideo: isVideo
         )
+        let ancestorFallbackKeys = Self.ancestorFolderPaths(of: parentFolder).map { ancestor in
+            subfolderFallbackFolderIconKey(
+                shareName: shareName,
+                folderPath: ancestor,
+                connectionID: connectionID
+            )
+        }
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
             let maxDim = max(image.size.width, image.size.height)
@@ -107,6 +145,12 @@ extension MediaCacheManager {
                 thumbnailToSave = image
             }
             await self.saveThumbnailAsync(thumbnailToSave, for: key)
+            for fallbackKey in ancestorFallbackKeys {
+                await self.saveThumbnailAsync(thumbnailToSave, for: fallbackKey)
+            }
+            await MainActor.run {
+                FolderIconRevisionStore.shared.bump()
+            }
         }
     }
 
@@ -137,22 +181,45 @@ extension MediaCacheManager {
             folderPath: folderPath,
             connectionID: connectionID
         )
+        let subfolderFallbackKey = subfolderFallbackFolderIconKey(
+            shareName: shareName,
+            folderPath: folderPath,
+            connectionID: connectionID
+        )
 
         return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
             guard let self, !Task.isCancelled else { return nil }
-            // Priority 1: Image thumbnail
+            // Priority 1: Direct image thumbnail
             if let imageIcon = self.getThumbnail(for: imageKey) {
                 return imageIcon
             }
             guard !Task.isCancelled else { return nil }
-            // Priority 2: Video thumbnail
+            // Priority 2: Direct video thumbnail
             if let videoIcon = self.getThumbnail(for: videoKey) {
                 return videoIcon
             }
             guard !Task.isCancelled else { return nil }
             // Priority 3: Legacy fallback
-            return self.getThumbnail(for: legacyKey)
+            if let legacyIcon = self.getThumbnail(for: legacyKey) {
+                return legacyIcon
+            }
+            guard !Task.isCancelled else { return nil }
+            // Priority 4: Last generated subfolder fallback
+            return self.getThumbnail(for: subfolderFallbackKey)
         }.value
+    }
+
+    /// Returns `true` if the parent folder of `childPath` already has a persisted folder icon on disk.
+    public func hasFolderIcon(forChildPath childPath: String, shareName: String, connectionID: String = "") -> Bool {
+        let parentFolder = Self.parentFolderPath(of: childPath)
+        let keys = [
+            folderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID, isVideo: false),
+            folderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID, isVideo: true),
+            legacyFolderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID)
+        ]
+        return keys.contains { key in
+            fileManager.fileExists(atPath: thumbnailsDirectory.appendingPathComponent("\(key).jpg").path)
+        }
     }
     #endif
 }

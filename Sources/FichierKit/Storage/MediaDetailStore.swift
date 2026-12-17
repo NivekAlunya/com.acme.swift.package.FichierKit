@@ -53,13 +53,65 @@ public final class MediaDetailStore {
     /// Coordinates concurrent in-flight detail extraction tasks with subscriber-aware cancellation.
     private let taskCoordinator = MediaDetailTaskCoordinator()
 
-    public init() {}
+    /// Bounds concurrent remote SMB detail probes so grid cells do not flood `mediaserverd` or SMB.
+    private let smbProbeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 1)
+
+    /// Disk persistence actor for resolved durations, resolutions, and page counts.
+    private let diskStore: MediaDetailDiskStore
+
+    /// In-memory mirror of persisted detail strings keyed by `MediaDetailDiskStore.persistenceKey(for:)`.
+    private var persistedDetails: [String: String]
+
+    /// Keys that failed or timed out during this session so folder re-entries don't repeatedly re-probe them.
+    private var failedKeys: Set<String> = []
+
+    /// Indicates whether active video playback is running, pausing new remote SMB detail probes.
+    public private(set) var isPlaybackActive: Bool = false
+
+    /// Cancels the currently active remote SMB probe when playback starts.
+    private var activeSMBProbeCancel: (@Sendable () -> Void)?
+
+    public init(diskFileURL: URL? = nil) {
+        self.diskStore = MediaDetailDiskStore(fileURL: diskFileURL)
+        self.persistedDetails = MediaDetailDiskStore.loadSnapshot(from: diskFileURL)
+    }
+
+    /// Updates whether video playback is currently active so remote SMB detail probes yield to playback.
+    public func setPlaybackActive(_ active: Bool) {
+        isPlaybackActive = active
+        if active {
+            activeSMBProbeCancel?()
+            activeSMBProbeCancel = nil
+        }
+    }
+
+    private func setActiveSMBProbeCancel(_ cancel: (@Sendable () -> Void)?) {
+        if isPlaybackActive {
+            cancel?()
+            activeSMBProbeCancel = nil
+            return
+        }
+        activeSMBProbeCancel = cancel
+    }
 
     // MARK: - Synchronous Cache Access
 
     /// Returns the cached media detail string immediately if available in memory.
     public func cachedDetail(for itemID: String) -> String? {
         cache.object(forKey: itemID as NSString) as String?
+    }
+
+    /// Returns the cached media detail string from memory or persisted disk cache, promoting disk hits to memory.
+    public func cachedDetail(for item: MediaSourceItem) -> String? {
+        if let inMemory = cachedDetail(for: item.id) {
+            return inMemory
+        }
+        let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
+        if let persisted = persistedDetails[diskKey] {
+            registerDetail(persisted, for: item.id)
+            return persisted
+        }
+        return nil
     }
 
     /// Returns the pixel resolution (width * height) if resolved and cached for the item ID.
@@ -122,12 +174,17 @@ public final class MediaDetailStore {
         revision &+= 1
     }
 
-    /// Clears all cached media detail records.
+    /// Clears all cached media detail records from memory and disk.
     public func clearCache() {
         cache.removeAllObjects()
         parsedResolutionCache.removeAllObjects()
         parsedDurationCache.removeAllObjects()
+        persistedDetails.removeAll()
+        failedKeys.removeAll()
         revision &+= 1
+        Task { [diskStore] in
+            await diskStore.clear()
+        }
     }
 
     // MARK: - Asynchronous Resolution
@@ -140,8 +197,12 @@ public final class MediaDetailStore {
         for item: MediaSourceItem,
         resolver: (any MediaSourceResolverProtocol)? = nil
     ) async -> String? {
-        if let cached = cachedDetail(for: item.id) {
+        if let cached = cachedDetail(for: item) {
             return cached
+        }
+        let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
+        if failedKeys.contains(diskKey) {
+            return nil
         }
 
         let itemID = item.id
@@ -163,6 +224,19 @@ public final class MediaDetailStore {
 
         if let result, !result.isEmpty {
             registerDetail(result, for: itemID)
+            persistedDetails[diskKey] = result
+            if persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries {
+                let excess = persistedDetails.count - MediaDetailDiskStore.maxPersistedEntries
+                for key in persistedDetails.keys.prefix(excess) {
+                    persistedDetails.removeValue(forKey: key)
+                }
+            }
+            let snapshot = persistedDetails
+            Task { [diskStore] in
+                await diskStore.scheduleSave(snapshot)
+            }
+        } else if !Task.isCancelled, !isPlaybackActive {
+            failedKeys.insert(diskKey)
         }
 
         return result
@@ -222,7 +296,7 @@ public final class MediaDetailStore {
         for item: MediaSourceItem,
         resolver: (any MediaSourceResolverProtocol)?
     ) async -> String? {
-        guard !Task.isCancelled else { return nil }
+        guard !isPlaybackActive, !Task.isCancelled else { return nil }
         guard let sourceID = item.sourceID,
               let share = item.smbShare,
               let path = item.smbPath else {
@@ -235,6 +309,41 @@ public final class MediaDetailStore {
         }
 
         let ext = (item.name as NSString).pathExtension.lowercased()
+        guard SupportedMediaTypes.isImage(extension: ext)
+            || (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext)) else {
+            return nil
+        }
+
+        return try? await smbProbeLimiter.withPermit { [weak self] in
+            guard let self, !Task.isCancelled else { return nil }
+            let playbackActive = await MainActor.run { self.isPlaybackActive }
+            guard !playbackActive else { return nil }
+            return await Self.performRemoteSMBProbe(
+                sharesSource: sharesSource,
+                share: share,
+                path: path,
+                fileName: item.name,
+                fileSize: item.size,
+                ext: ext,
+                onRegisterCancel: { [weak self] cancel in
+                    await MainActor.run {
+                        self?.setActiveSMBProbeCancel(cancel)
+                    }
+                }
+            )
+        }
+    }
+
+    private nonisolated static func performRemoteSMBProbe(
+        sharesSource: SharesMediaSource,
+        share: String,
+        path: String,
+        fileName: String,
+        fileSize: Int64,
+        ext: String,
+        onRegisterCancel: @Sendable ((@Sendable () -> Void)?) async -> Void
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
 
         if SupportedMediaTypes.isImage(extension: ext) {
             // Read first 64 KB prefix: sufficient for EXIF header metadata
@@ -256,16 +365,20 @@ public final class MediaDetailStore {
             }.value
         } else if SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext) {
             // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 3.0s timeout
-            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: item.name)
+            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: fileName)
             let delegate = SMBAVAssetResourceLoaderDelegate(
                 client: sharesSource.client,
                 share: share,
                 path: path,
-                fileName: item.name,
-                fileSize: item.size
+                fileName: fileName,
+                fileSize: fileSize
             )
             let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
+            await onRegisterCancel {
+                delegate.cancelAll()
+                asset.cancelLoading()
+            }
 
             defer {
                 delegate.cancelAll()
@@ -273,25 +386,16 @@ public final class MediaDetailStore {
                 asset.resourceLoader.setDelegate(nil, queue: nil)
             }
 
-            let dur = await withTaskGroup(of: Double?.self) { group in
-                group.addTask {
-                    try? await asset.load(.duration).seconds
+            let dur: Double? = await SMBVideoThumbnailLoader.cancelAVWithTimeout(
+                timeoutSeconds: 6.0,
+                onAbort: {
+                    delegate.cancelAll()
+                    asset.cancelLoading()
                 }
-                group.addTask {
-                    do {
-                        try await Task.sleep(for: .milliseconds(3000))
-                        // Cancel delegate and asset immediately on timeout to abort network I/O and unblock group join
-                        delegate.cancelAll()
-                        asset.cancelLoading()
-                    } catch {
-                        // Cancelled because duration load completed before timeout.
-                    }
-                    return nil
-                }
-                let first = (await group.next()).flatMap { $0 }
-                group.cancelAll()
-                return first
+            ) {
+                try? await asset.load(.duration).seconds
             }
+            await onRegisterCancel(nil)
             withExtendedLifetime(delegate) {}
 
             if let dur, dur > 0 {
