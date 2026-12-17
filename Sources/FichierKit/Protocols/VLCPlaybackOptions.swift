@@ -11,6 +11,9 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
     /// Default LibVLC `network-caching` buffer window in milliseconds, matching `kVLCSettingNetworkCachingDefaultValue`.
     public static let defaultNetworkCachingMs: Int = 999
 
+    /// Default LibVLC `file-caching` buffer window in milliseconds for local files.
+    public static let defaultFileCachingMs: Int = 1000
+
     /// Default NetBIOS / SMB workgroup domain passed to LibVLC when no explicit domain is provided.
     public static let defaultSMBDomain: String = "WORKGROUP"
 
@@ -31,6 +34,7 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
     public let password: String?
     public let domain: String?
     public let networkCachingMs: Int
+    public let fileCachingMs: Int
     public let skipLoopFilter: String
     public let subsdecEncoding: String
 
@@ -41,6 +45,7 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
     ///   - password: Optional SMB account password.
     ///   - domain: Optional SMB workgroup or Active Directory domain (defaults to `"WORKGROUP"` when SMB options are emitted).
     ///   - networkCachingMs: Read-ahead network caching buffer in milliseconds (default `999`).
+    ///   - fileCachingMs: Read-ahead local file caching buffer in milliseconds (default `1000`).
     ///   - skipLoopFilter: LibVLC `avcodec-skiploopfilter` level string (default `"1"` for non-reference frames).
     ///   - subsdecEncoding: LibVLC `subsdec-encoding` string (default `"Windows-1252"`).
     public init(
@@ -48,6 +53,7 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
         password: String? = nil,
         domain: String? = nil,
         networkCachingMs: Int = VLCPlaybackOptions.defaultNetworkCachingMs,
+        fileCachingMs: Int = VLCPlaybackOptions.defaultFileCachingMs,
         skipLoopFilter: String = VLCPlaybackOptions.defaultSkipLoopFilter,
         subsdecEncoding: String = VLCPlaybackOptions.defaultSubsdecEncoding
     ) {
@@ -55,10 +61,74 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
         self.password = password
         self.domain = domain
         self.networkCachingMs = max(0, networkCachingMs)
+        self.fileCachingMs = max(0, fileCachingMs)
         let trimmedLoopFilter = skipLoopFilter.trimmingCharacters(in: .whitespacesAndNewlines)
         self.skipLoopFilter = trimmedLoopFilter.isEmpty ? Self.defaultSkipLoopFilter : trimmedLoopFilter
         let trimmedEncoding = subsdecEncoding.trimmingCharacters(in: .whitespacesAndNewlines)
         self.subsdecEncoding = trimmedEncoding.isEmpty ? Self.defaultSubsdecEncoding : trimmedEncoding
+    }
+
+    /// Returns a recommended `network-caching` window in milliseconds scaled to the media file size.
+    ///
+    /// Large high-bitrate containers (such as 4K/remux MKVs over SMB) exhaust a sub-second buffer
+    /// during bitrate spikes or minor network jitter; scaling the buffer up to 5 seconds prevents
+    /// mid-playback rebuffering pauses.
+    ///
+    /// - Parameter bytes: Media file size in bytes (`<= 0` falls back to `defaultNetworkCachingMs`).
+    /// - Returns: Recommended `network-caching` duration in milliseconds.
+    public static func recommendedNetworkCachingMs(forFileSize bytes: Int64) -> Int {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        if bytes >= 10 * oneGiB {
+            return 5000
+        }
+        if bytes >= 4 * oneGiB {
+            return 3333
+        }
+        if bytes >= oneGiB {
+            return 2000
+        }
+        if bytes > 0 {
+            return 1500
+        }
+        return defaultNetworkCachingMs
+    }
+
+    /// Returns a recommended `file-caching` window in milliseconds scaled to the local media file size.
+    ///
+    /// - Parameter bytes: Media file size in bytes.
+    /// - Returns: Recommended `file-caching` duration in milliseconds.
+    public static func recommendedFileCachingMs(forFileSize bytes: Int64) -> Int {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        if bytes >= 4 * oneGiB {
+            return 3000
+        }
+        if bytes >= oneGiB {
+            return 2000
+        }
+        return defaultFileCachingMs
+    }
+
+    /// Builds `VLCPlaybackOptions` with adaptive `network-caching` and `file-caching` tuned for `fileSize`.
+    ///
+    /// - Parameters:
+    ///   - fileSize: Media file size in bytes.
+    ///   - username: Optional SMB account username.
+    ///   - password: Optional SMB account password.
+    ///   - domain: Optional SMB workgroup or domain.
+    /// - Returns: Configured `VLCPlaybackOptions`.
+    public static func forMedia(
+        fileSize: Int64,
+        username: String? = nil,
+        password: String? = nil,
+        domain: String? = nil
+    ) -> VLCPlaybackOptions {
+        VLCPlaybackOptions(
+            username: username,
+            password: password,
+            domain: domain,
+            networkCachingMs: recommendedNetworkCachingMs(forFileSize: fileSize),
+            fileCachingMs: recommendedFileCachingMs(forFileSize: fileSize)
+        )
     }
 
     /// Constructs the options dictionary passed to `VLCMedia.addOptions(_:)`.
@@ -76,6 +146,10 @@ public struct VLCPlaybackOptions: Sendable, Equatable {
             "avcodec-skiploopfilter": skipLoopFilter,
             "subsdec-encoding": subsdecEncoding
         ]
+
+        if url?.isFileURL == true {
+            options["file-caching"] = fileCachingMs
+        }
 
         if let ext = url?.pathExtension.lowercased(), Self.matroskaExtensions.contains(ext) {
             options["demux"] = Self.mkvTrustedDemux

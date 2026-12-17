@@ -52,6 +52,27 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         return URL(string: "\(scheme)://stream/\(UUID().uuidString).\(safeExt)") ?? URL(fileURLWithPath: "/")
     }
 
+    /// Returns a recommended `AVPlayerItem.preferredForwardBufferDuration` in seconds scaled to file size.
+    public static func recommendedForwardBufferDuration(forFileSize bytes: Int64) -> TimeInterval {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        if bytes >= 10 * oneGiB {
+            return 5.0
+        }
+        if bytes >= 4 * oneGiB {
+            return 4.0
+        }
+        if bytes >= oneGiB {
+            return 3.0
+        }
+        return 2.0
+    }
+
+    /// Returns a recommended SMB read `chunkSize` in bytes scaled to file size.
+    public static func recommendedChunkSize(forFileSize bytes: Int64) -> Int {
+        let fourGiB: Int64 = 4 * 1024 * 1024 * 1024
+        return bytes >= fourGiB ? 4 * 1024 * 1024 : 2 * 1024 * 1024
+    }
+
     public func resourceLoader(
         _ resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest

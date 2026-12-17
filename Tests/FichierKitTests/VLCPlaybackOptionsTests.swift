@@ -39,12 +39,46 @@ struct VLCPlaybackOptionsTests {
             for: URL(fileURLWithPath: "/tmp/local_clip.mkv")
         )
         #expect(fileURLOptions["network-caching"] as? Int == 999)
+        #expect(fileURLOptions["file-caching"] as? Int == 1000)
         #expect(fileURLOptions["avcodec-skiploopfilter"] as? String == "1")
         #expect(fileURLOptions["subsdec-encoding"] as? String == "Windows-1252")
         #expect(fileURLOptions["demux"] as? String == "mkv_trusted")
         #expect(fileURLOptions["smb-user"] == nil)
         #expect(fileURLOptions["smb-pwd"] == nil)
         #expect(fileURLOptions["smb-domain"] == nil)
+    }
+
+    @Test("Adaptive caching scales network-caching and file-caching for large MKV files")
+    func testAdaptiveCachingForLargeFiles() throws {
+        let oneGiB: Int64 = 1024 * 1024 * 1024
+        #expect(VLCPlaybackOptions.recommendedNetworkCachingMs(forFileSize: 0) == 999)
+        #expect(VLCPlaybackOptions.recommendedNetworkCachingMs(forFileSize: 250 * 1024 * 1024) == 1500)
+        #expect(VLCPlaybackOptions.recommendedNetworkCachingMs(forFileSize: 2 * oneGiB) == 2000)
+        #expect(VLCPlaybackOptions.recommendedNetworkCachingMs(forFileSize: 6 * oneGiB) == 3333)
+        #expect(VLCPlaybackOptions.recommendedNetworkCachingMs(forFileSize: 20 * oneGiB) == 5000)
+
+        #expect(VLCPlaybackOptions.recommendedFileCachingMs(forFileSize: 500 * 1024 * 1024) == 1000)
+        #expect(VLCPlaybackOptions.recommendedFileCachingMs(forFileSize: 2 * oneGiB) == 2000)
+        #expect(VLCPlaybackOptions.recommendedFileCachingMs(forFileSize: 20 * oneGiB) == 3000)
+
+        let twentyGiBOptions = VLCPlaybackOptions.forMedia(
+            fileSize: 20 * oneGiB,
+            username: "tvuser",
+            password: "secret"
+        )
+        #expect(twentyGiBOptions.networkCachingMs == 5000)
+        #expect(twentyGiBOptions.fileCachingMs == 3000)
+
+        let smbURL = try #require(URL(string: "smb://nas.local/Media/4K/movie.mkv"))
+        let smbDict = twentyGiBOptions.makeVLCMediaOptionsDictionary(for: smbURL)
+        #expect(smbDict["network-caching"] as? Int == 5000)
+        #expect(smbDict["file-caching"] == nil)
+        #expect(smbDict["demux"] as? String == "mkv_trusted")
+
+        let localURL = URL(fileURLWithPath: "/tmp/20gb_movie.mkv")
+        let localDict = twentyGiBOptions.makeVLCMediaOptionsDictionary(for: localURL)
+        #expect(localDict["file-caching"] as? Int == 3000)
+        #expect(localDict["demux"] as? String == "mkv_trusted")
     }
 
     @Test("SMB URL and explicit credentials populate smb-user, smb-pwd, smb-domain, mkv_trusted, and skiploopfilter")
@@ -143,7 +177,7 @@ struct VLCPlaybackOptionsTests {
         #expect(engine.appliedNetworkCachingMs == VLCPlaybackOptions.defaultNetworkCachingMs)
         #expect(
             engine.appliedMediaOptionKeys
-                == ["avcodec-skiploopfilter", "demux", "network-caching", "subsdec-encoding"]
+                == ["avcodec-skiploopfilter", "demux", "file-caching", "network-caching", "subsdec-encoding"]
         )
         #if canImport(VLCKit)
         #expect(engine.mediaPlayer.media?.url == localURL)
