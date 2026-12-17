@@ -229,7 +229,7 @@ public final class MediaDetailStore {
             Task { [diskStore] in
                 await diskStore.scheduleSave(snapshot)
             }
-        } else if !Task.isCancelled {
+        } else if !Task.isCancelled, !isPlaybackActive {
             failedKeys.insert(diskKey)
         }
 

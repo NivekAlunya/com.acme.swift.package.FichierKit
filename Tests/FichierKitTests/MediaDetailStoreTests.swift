@@ -8,6 +8,10 @@ import Foundation
 import Testing
 @testable import FichierKit
 
+#if canImport(UIKit)
+import UIKit
+#endif
+
 @Suite("MediaDetailStore and Formatting Tests")
 struct MediaDetailStoreTests {
 
@@ -292,4 +296,49 @@ struct MediaDetailStoreTests {
         let reloadedStore = MediaDetailStore(diskFileURL: tempURL)
         #expect(reloadedStore.cachedDetail(for: moved) == "12:34")
     }
+
+    #if canImport(UIKit)
+    @Test("Items skipped during active playback are not blacklisted in failedKeys")
+    @MainActor
+    func testPlaybackActiveDoesNotBlacklistItem() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_playback_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24), format: format).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let pngData = try #require(image.pngData())
+
+        let server = SavedSMBConnection(host: "192.168.1.50", username: "kevin", lastConnected: Date())
+        let client = MockSMBClient(mockShares: ["Photos"], mockFileData: ["Photos/pic.png": pngData])
+        let sharesSource = SharesMediaSource(server: server, client: client)
+        let resolver = DefaultMediaSourceResolver()
+        await resolver.register(source: sharesSource)
+
+        let item = MediaSourceItem(
+            id: "\(server.id)|Photos::pic.png",
+            name: "pic.png",
+            path: "pic.png",
+            type: .image,
+            size: Int64(pngData.count),
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_000),
+            sourceID: server.id,
+            smbShare: "Photos",
+            smbPath: "pic.png"
+        )
+
+        let store = MediaDetailStore(diskFileURL: tempURL)
+        store.setPlaybackActive(true)
+        let skipped = await store.resolveDetail(for: item, resolver: resolver)
+        #expect(skipped == nil)
+
+        store.setPlaybackActive(false)
+        let resolved = await store.resolveDetail(for: item, resolver: resolver)
+        #expect(resolved == "24 × 24")
+    }
+    #endif
 }

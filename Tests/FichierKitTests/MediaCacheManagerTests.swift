@@ -130,5 +130,44 @@ struct MediaCacheManagerTests {
         let result = await task.value
         #expect(result == nil)
     }
+
+    @Test("SMBImageLoader hasCachedThumbnail finds fingerprinted disk thumbnails")
+    func testSMBImageLoaderHasCachedThumbnailUsesFingerprint() async {
+        let share = "Photos_\(UUID().uuidString)"
+        let connID = "conn-\(UUID().uuidString)"
+        let path = "/Inbox/sample.jpg"
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let fileSize: Int64 = 12_345
+
+        let diskKey = MediaCacheManager.shared.thumbnailKey(
+            for: share,
+            path: "Inbox/sample.jpg",
+            name: "sample.jpg",
+            size: fileSize,
+            modifiedDate: modDate,
+            isVideo: false,
+            connectionID: connID
+        )
+        let targetURL = MediaCacheManager.shared.thumbnailsDirectory.appendingPathComponent("\(diskKey).jpg")
+        defer { try? FileManager.default.removeItem(at: targetURL) }
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        await MediaCacheManager.shared.saveThumbnailAsync(image, for: diskKey)
+
+        let loader = SMBImageLoader()
+        let found = await loader.hasCachedThumbnail(
+            sourceID: connID,
+            share: share,
+            path: path,
+            fileName: "sample.jpg",
+            fileSize: fileSize,
+            modifiedDate: modDate,
+            targetSize: CGSize(width: 180, height: 180)
+        )
+        #expect(found)
+    }
     #endif
 }

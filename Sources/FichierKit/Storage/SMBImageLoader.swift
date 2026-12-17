@@ -125,15 +125,32 @@ public actor SMBImageLoader {
     }
 
     /// Checks if a thumbnail is already cached in memory or on disk for an SMB image item.
-    public func hasCachedThumbnail(sourceID: String, share: String, path: String, targetSize: CGSize) -> Bool {
+    public func hasCachedThumbnail(
+        sourceID: String,
+        share: String,
+        path: String,
+        fileName: String? = nil,
+        fileSize: Int64 = 0,
+        modifiedDate: Date? = nil,
+        targetSize: CGSize
+    ) -> Bool {
         let maxPixelSize = Self.canonicalThumbnailDimension(for: targetSize)
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         let cacheKey = "\(sourceID)|\(share)/\(normalizedPath)|thumb|\(Int(maxPixelSize))"
         if cachedThumbnail(forKey: cacheKey) != nil {
             return true
         }
+        let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
         return MediaCacheManager.shared
-            .thumbnailURLs(for: share, path: normalizedPath, connectionID: sourceID)
+            .thumbnailURLs(
+                for: share,
+                path: normalizedPath,
+                name: resolvedName,
+                size: fileSize,
+                modifiedDate: modifiedDate,
+                isVideo: false,
+                connectionID: sourceID
+            )
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
