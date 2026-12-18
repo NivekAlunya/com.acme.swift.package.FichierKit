@@ -19,7 +19,7 @@ import PDFKit
 /// ### Architecture & Concurrency Overview
 /// - **Thread Safety & Concurrency**: Conforms to `Sendable` as an immutable coordinator with atomic filesystem operations.
 ///   Heavy I/O calculations (directory sweeps, eviction, size summation) execute on background detached tasks (`priority: .utility`).
-/// - **Universal Master Thumbnail Dimension (420px)**: Employs a single master dimension of 420 px for all cached thumbnails.
+/// - **Universal Master Thumbnail Dimension (560px)**: Employs a single master dimension of 560 px for all cached thumbnails.
 ///   Whether the user displays List, Compact Grid (120px), Medium Grid (180px), or Large Grid (280px), a single cached file
 ///   satisfies all views with native CoreGraphics scaling, eliminating duplicate downloads and multiple cache files per photo.
 /// - **Dynamic Host Disk Budgeting**: Continuously probes available volume space via `volumeAvailableCapacityForImportantUsageKey`.

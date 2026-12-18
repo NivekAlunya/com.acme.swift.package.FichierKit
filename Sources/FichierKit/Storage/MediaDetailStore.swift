@@ -305,8 +305,8 @@ public final class MediaDetailStore {
     ) async -> String? {
         guard !isPlaybackActive, !Task.isCancelled else { return nil }
         guard let sourceID = item.sourceID,
-              let share = item.smbShare,
-              let path = item.smbPath else {
+              item.smbShare != nil,
+              item.smbPath != nil else {
             return nil
         }
 
@@ -327,11 +327,8 @@ public final class MediaDetailStore {
             let playbackActive = await MainActor.run { self.isPlaybackActive }
             guard !playbackActive else { return nil }
             return await Self.performRemoteSMBProbe(
+                item: item,
                 sharesSource: sharesSource,
-                share: share,
-                path: path,
-                fileName: item.name,
-                fileSize: item.size,
                 ext: ext,
                 onRegisterCancel: { [weak self] cancel in
                     await MainActor.run {
@@ -343,15 +340,16 @@ public final class MediaDetailStore {
     }
 
     private nonisolated static func performRemoteSMBProbe(
+        item: MediaSourceItem,
         sharesSource: SharesMediaSource,
-        share: String,
-        path: String,
-        fileName: String,
-        fileSize: Int64,
         ext: String,
         onRegisterCancel: @Sendable ((@Sendable () -> Void)?) async -> Void
     ) async -> String? {
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled,
+              let share = item.smbShare,
+              let path = item.smbPath else {
+            return nil
+        }
 
         if SupportedMediaTypes.isImage(extension: ext) {
             // Read first 64 KB prefix: sufficient for EXIF header metadata
@@ -373,14 +371,14 @@ public final class MediaDetailStore {
             }.value
         } else if (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
             || SupportedMediaTypes.isNativeAudio(extension: ext) {
-            // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 3.0s timeout
-            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: fileName)
+            // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 6.0s timeout
+            let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: item.name)
             let delegate = SMBAVAssetResourceLoaderDelegate(
                 client: sharesSource.client,
                 share: share,
                 path: path,
-                fileName: fileName,
-                fileSize: fileSize
+                fileName: item.name,
+                fileSize: item.size
             )
             let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
@@ -400,10 +398,11 @@ public final class MediaDetailStore {
                 onAbort: {
                     delegate.cancelAll()
                     asset.cancelLoading()
+                },
+                operation: {
+                    try? await asset.load(.duration).seconds
                 }
-            ) {
-                try? await asset.load(.duration).seconds
-            }
+            )
             await onRegisterCancel(nil)
             withExtendedLifetime(delegate) {}
 
