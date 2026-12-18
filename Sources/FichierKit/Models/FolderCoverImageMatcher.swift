@@ -37,22 +37,30 @@ public enum FolderCoverImageMatcher: Sendable {
             return nil
         }
 
-        let audioStem = ((audioFileName as NSString).deletingPathExtension).lowercased()
+        let candidatesWithStems = imageCandidates.map { item in
+            (item: item, stem: normalizedStem(for: item.name))
+        }
+
+        let audioStem = normalizedStem(for: audioFileName)
         if !audioStem.isEmpty,
-           let stemMatch = imageCandidates.first(where: {
-               (($0.name as NSString).deletingPathExtension).lowercased() == audioStem
-           }) {
-            return stemMatch
+           let stemMatch = candidatesWithStems.first(where: { $0.stem == audioStem }) {
+            return stemMatch.item
         }
 
         for preferredStem in preferredCoverStems {
-            if let preferredMatch = imageCandidates.first(where: {
-                (($0.name as NSString).deletingPathExtension).lowercased() == preferredStem
-            }) {
-                return preferredMatch
+            if let preferredMatch = candidatesWithStems.first(where: { $0.stem == preferredStem }) {
+                return preferredMatch.item
             }
         }
 
         return imageCandidates.first
+    }
+
+    private static func normalizedStem(for fileName: String) -> String {
+        let baseName = (fileName as NSString).lastPathComponent
+        if baseName.hasPrefix("."), !baseName.dropFirst().contains(".") {
+            return ""
+        }
+        return (baseName as NSString).deletingPathExtension.lowercased()
     }
 }

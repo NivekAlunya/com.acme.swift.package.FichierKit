@@ -177,7 +177,13 @@ public enum SupportedMediaTypes: Sendable {
         "mka": "audio/x-matroska",
         "dts": "audio/vnd.dts",
         "dsf": "audio/x-dsf",
-        "dff": "audio/x-dff"
+        "dff": "audio/x-dff",
+        "mod": "audio/x-mod",
+        "xm": "audio/x-xm",
+        "it": "audio/x-it",
+        "s3m": "audio/x-s3m",
+        "ra": "audio/vnd.rn-realaudio",
+        "tta": "audio/x-tta"
     ]
 
     /// Resolves the MIME content-type string for a given file extension.

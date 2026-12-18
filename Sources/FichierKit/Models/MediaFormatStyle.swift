@@ -160,7 +160,7 @@ public enum MediaFormatStyle: Sendable {
 
     /// Returns the accent color for an audio extension.
     public static func audioColor(forExtension ext: String) -> Color {
-        let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        let normalized = ext.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         return audioColorsByExtension[normalized] ?? .pink
     }
 

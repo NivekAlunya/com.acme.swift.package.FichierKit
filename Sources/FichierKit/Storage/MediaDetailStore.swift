@@ -278,7 +278,7 @@ public final class MediaDetailStore {
         guard !Task.isCancelled else { return nil }
         let ext = (name as NSString).pathExtension.lowercased()
 
-        if SupportedMediaTypes.isVideo(extension: ext) || SupportedMediaTypes.isAudio(extension: ext) {
+        if SupportedMediaTypes.isVideo(extension: ext) || SupportedMediaTypes.isNativeAudio(extension: ext) {
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             if let dur = try? await asset.load(.duration).seconds, dur > 0 {
                 return MediaFormatHelper.formatDuration(dur)
