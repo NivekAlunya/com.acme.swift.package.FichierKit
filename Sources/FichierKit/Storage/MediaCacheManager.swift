@@ -156,7 +156,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         cacheKey(
             for: shareName,
             path: path,
-            dimension: Self.standardThumbnailDimension,
+            dimension: dimension,
             connectionID: connectionID
         )
     }
@@ -182,14 +182,19 @@ nonisolated public final class MediaCacheManager: Sendable {
             size: size,
             modifiedDate: modifiedDate,
             isVideo: isVideo,
-            dimension: Self.standardThumbnailDimension,
+            dimension: dimension,
             connectionID: connectionID
         )
     }
 
     /// Resolves the on-disk URL for a path-based thumbnail key.
-    public func thumbnailURLs(for shareName: String, path: String, connectionID: String = "") -> [URL] {
-        let key = thumbnailKey(for: shareName, path: path, connectionID: connectionID)
+    public func thumbnailURLs(
+        for shareName: String,
+        path: String,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
+        connectionID: String = ""
+    ) -> [URL] {
+        let key = thumbnailKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID)
         return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
     }
 
@@ -201,6 +206,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         size: Int64,
         modifiedDate: Date?,
         isVideo: Bool = false,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         connectionID: String = ""
     ) -> [URL] {
         let key = thumbnailKey(
@@ -210,6 +216,7 @@ nonisolated public final class MediaCacheManager: Sendable {
             size: size,
             modifiedDate: modifiedDate,
             isVideo: isVideo,
+            dimension: dimension,
             connectionID: connectionID
         )
         return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]

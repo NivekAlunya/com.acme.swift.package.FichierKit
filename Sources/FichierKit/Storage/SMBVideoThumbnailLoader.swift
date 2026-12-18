@@ -220,6 +220,7 @@ public actor SMBVideoThumbnailLoader {
                 size: fileSize,
                 modifiedDate: modifiedDate,
                 isVideo: true,
+                dimension: maxDimension,
                 connectionID: sourceID
             )
             .contains { FileManager.default.fileExists(atPath: $0.path) }
@@ -234,7 +235,7 @@ public actor SMBVideoThumbnailLoader {
             return true
         }
         return MediaCacheManager.shared
-            .thumbnailURLs(for: "", path: standardizedPath)
+            .thumbnailURLs(for: "", path: standardizedPath, dimension: maxDimension)
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 

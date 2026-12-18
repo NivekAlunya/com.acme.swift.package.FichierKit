@@ -103,8 +103,13 @@ public actor SMBImageLoader {
                 }
 
                 guard !Task.isCancelled, !data.isEmpty else { return nil }
-                guard let decoded = Self.decodeDownsampledImage(from: data, maxPixelSize: maxPixelSize) else {
-                    logw("Failed to decode downsampled image from \(data.count) bytes for \(FichierKitLog.redacted(path))")
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    Self.decodeDownsampledImage(from: data, maxPixelSize: maxPixelSize)
+                }.value
+                guard !Task.isCancelled, let decoded else {
+                    if !Task.isCancelled {
+                        logw("Failed to decode downsampled image from \(data.count) bytes for \(FichierKitLog.redacted(path))")
+                    }
                     return nil
                 }
 
@@ -149,6 +154,7 @@ public actor SMBImageLoader {
                 size: fileSize,
                 modifiedDate: modifiedDate,
                 isVideo: false,
+                dimension: maxPixelSize,
                 connectionID: sourceID
             )
             .contains { FileManager.default.fileExists(atPath: $0.path) }
@@ -163,7 +169,7 @@ public actor SMBImageLoader {
             return true
         }
         return MediaCacheManager.shared
-            .thumbnailURLs(for: "", path: standardizedPath)
+            .thumbnailURLs(for: "", path: standardizedPath, dimension: maxPixelSize)
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
@@ -202,8 +208,13 @@ public actor SMBImageLoader {
         }
 
         guard !Task.isCancelled, !data.isEmpty else { return nil }
-        guard let decoded = Self.decodeDownsampledImage(from: data, maxPixelSize: maxPixelSize) else {
-            logw("Failed to decode local image at \(FichierKitLog.redacted(url.path))")
+        let decoded = await Task.detached(priority: .userInitiated) {
+            Self.decodeDownsampledImage(from: data, maxPixelSize: maxPixelSize)
+        }.value
+        guard !Task.isCancelled, let decoded else {
+            if !Task.isCancelled {
+                logw("Failed to decode local image at \(FichierKitLog.redacted(url.path))")
+            }
             return nil
         }
 
@@ -248,8 +259,13 @@ public actor SMBImageLoader {
         }
 
         guard !Task.isCancelled, !data.isEmpty else { return nil }
-        guard let decoded = Self.decodeDownsampledImage(from: data, maxPixelSize: maxDimension) else {
-            logw("Failed to decode full image from \(data.count) bytes for \(FichierKitLog.redacted(path))")
+        let decoded = await Task.detached(priority: .userInitiated) {
+            Self.decodeDownsampledImage(from: data, maxPixelSize: maxDimension)
+        }.value
+        guard !Task.isCancelled, let decoded else {
+            if !Task.isCancelled {
+                logw("Failed to decode full image from \(data.count) bytes for \(FichierKitLog.redacted(path))")
+            }
             return nil
         }
 

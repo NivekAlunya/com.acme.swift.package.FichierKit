@@ -169,5 +169,37 @@ struct MediaCacheManagerTests {
         )
         #expect(found)
     }
+
+    @Test("thumbnailKey and thumbnailURLs respect custom dimension")
+    func thumbnailKeyAndURLsRespectDimension() {
+        let manager = MediaCacheManager()
+        let modDate = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let pathKey560 = manager.thumbnailKey(for: "Photos", path: "/pic.jpg", dimension: 560)
+        let pathKey800 = manager.thumbnailKey(for: "Photos", path: "/pic.jpg", dimension: 800)
+        #expect(pathKey560 != pathKey800)
+
+        let fpKey560 = manager.thumbnailKey(
+            for: "Photos",
+            path: "/pic.jpg",
+            name: "pic.jpg",
+            size: 1024,
+            modifiedDate: modDate,
+            dimension: 560
+        )
+        let fpKey800 = manager.thumbnailKey(
+            for: "Photos",
+            path: "/pic.jpg",
+            name: "pic.jpg",
+            size: 1024,
+            modifiedDate: modDate,
+            dimension: 800
+        )
+        #expect(fpKey560 != fpKey800)
+
+        let url560 = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: 560)
+        let url800 = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: 800)
+        #expect(url560 != url800)
+    }
     #endif
 }
