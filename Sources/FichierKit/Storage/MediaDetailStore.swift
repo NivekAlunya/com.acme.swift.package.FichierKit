@@ -278,7 +278,7 @@ public final class MediaDetailStore {
         guard !Task.isCancelled else { return nil }
         let ext = (name as NSString).pathExtension.lowercased()
 
-        if SupportedMediaTypes.isVideo(extension: ext) {
+        if SupportedMediaTypes.isVideo(extension: ext) || SupportedMediaTypes.isNativeAudio(extension: ext) {
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
             if let dur = try? await asset.load(.duration).seconds, dur > 0 {
                 return MediaFormatHelper.formatDuration(dur)
@@ -310,7 +310,8 @@ public final class MediaDetailStore {
 
         let ext = (item.name as NSString).pathExtension.lowercased()
         guard SupportedMediaTypes.isImage(extension: ext)
-            || (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext)) else {
+            || (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
+            || SupportedMediaTypes.isNativeAudio(extension: ext) else {
             return nil
         }
 
@@ -363,7 +364,8 @@ public final class MediaDetailStore {
             return await Task.detached(priority: .utility) {
                 Self.parsePrefixImageDimensions(data: prefix)
             }.value
-        } else if SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext) {
+        } else if (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
+            || SupportedMediaTypes.isNativeAudio(extension: ext) {
             // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 3.0s timeout
             let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: fileName)
             let delegate = SMBAVAssetResourceLoaderDelegate(

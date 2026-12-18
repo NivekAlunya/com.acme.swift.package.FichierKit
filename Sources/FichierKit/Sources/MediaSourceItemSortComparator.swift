@@ -122,8 +122,9 @@ public enum MediaSourceItemSortComparator: Sendable {
     /// Numerical kind rank for grouping media by category:
     /// - 0: Images
     /// - 1: Videos
-    /// - 2: Documents and PDFs
-    /// - 3: Other
+    /// - 2: Audio
+    /// - 3: Documents and PDFs
+    /// - 4: Other
     private static func kindRank(for item: MediaSourceItem) -> Int {
         if item.type == .folder {
             return -1
@@ -135,9 +136,12 @@ public enum MediaSourceItemSortComparator: Sendable {
         if SupportedMediaTypes.isVideo(extension: ext) {
             return 1
         }
-        if SupportedMediaTypes.isDocument(extension: ext) || ext == "pdf" {
+        if SupportedMediaTypes.isAudio(extension: ext) {
             return 2
         }
-        return 3
+        if SupportedMediaTypes.isDocument(extension: ext) || ext == "pdf" {
+            return 3
+        }
+        return 4
     }
 }

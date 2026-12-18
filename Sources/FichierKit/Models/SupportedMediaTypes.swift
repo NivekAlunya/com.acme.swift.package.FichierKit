@@ -33,6 +33,22 @@ public enum SupportedMediaTypes: Sendable {
     /// Unified union set of all recognized video file extensions.
     public static let videoExtensions: Set<String> = nativeVideoExtensions.union(extendedVideoExtensions)
 
+    /// Native audio file extensions supported by AVFoundation.
+    public static let nativeAudioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "wav", "aiff", "aif", "caf",
+        "alac", "flac", "mp2", "ac3", "eac3"
+    ]
+
+    /// Extended audio file extensions decoded via VLCKit / LibVLC.
+    public static let extendedAudioExtensions: Set<String> = [
+        "ogg", "oga", "opus", "wma", "ape", "wv", "mpc", "spx",
+        "amr", "mid", "midi", "mod", "xm", "it", "s3m",
+        "ra", "dts", "tta", "mka", "dsf", "dff"
+    ]
+
+    /// Unified union set of all recognized audio file extensions.
+    public static let audioExtensions: Set<String> = nativeAudioExtensions.union(extendedAudioExtensions)
+
     /// Document file extensions supported on non-tvOS platforms (PDFKit).
     public static let documentExtensions: Set<String> = {
         #if os(tvOS)
@@ -43,11 +59,32 @@ public enum SupportedMediaTypes: Sendable {
     }()
 
     /// Unified union set of all supported media file extensions.
-    public static let allExtensions: Set<String> = imageExtensions.union(videoExtensions).union(documentExtensions)
+    public static let allExtensions: Set<String> = imageExtensions
+        .union(videoExtensions)
+        .union(audioExtensions)
+        .union(documentExtensions)
 
-    /// Returns `true` if the extension represents a supported image, video, or document file.
+    /// Returns `true` if the extension represents a supported image, video, audio, or document file.
     public static func isSupported(extension ext: String) -> Bool {
         allExtensions.contains(ext.lowercased())
+    }
+
+    /// Returns `true` if the extension represents any audio format.
+    public static func isAudio(extension ext: String) -> Bool {
+        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        return audioExtensions.contains(cleaned)
+    }
+
+    /// Returns `true` if the extension is natively decoded by AVFoundation audio playback.
+    public static func isNativeAudio(extension ext: String) -> Bool {
+        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        return nativeAudioExtensions.contains(cleaned)
+    }
+
+    /// Returns `true` if the extension requires VLCKit / extended audio demuxing.
+    public static func isExtendedAudio(extension ext: String) -> Bool {
+        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        return extendedAudioExtensions.contains(cleaned)
     }
 
     /// Returns `true` if the extension represents any video format.
@@ -113,7 +150,40 @@ public enum SupportedMediaTypes: Sendable {
         "ogv": "video/ogg",
         "rm": "application/vnd.rn-realmedia",
         "mxf": "application/mxf",
-        "pdf": "application/pdf"
+        "pdf": "application/pdf",
+        "mp3": "audio/mpeg",
+        "m4a": "audio/mp4",
+        "aac": "audio/aac",
+        "wav": "audio/wav",
+        "aiff": "audio/aiff",
+        "aif": "audio/aiff",
+        "caf": "audio/x-caf",
+        "alac": "audio/alac",
+        "flac": "audio/flac",
+        "mp2": "audio/mpeg",
+        "ac3": "audio/ac3",
+        "eac3": "audio/eac3",
+        "ogg": "audio/ogg",
+        "oga": "audio/ogg",
+        "opus": "audio/opus",
+        "wma": "audio/x-ms-wma",
+        "ape": "audio/ape",
+        "wv": "audio/wavpack",
+        "mpc": "audio/musepack",
+        "spx": "audio/speex",
+        "amr": "audio/amr",
+        "mid": "audio/midi",
+        "midi": "audio/midi",
+        "mka": "audio/x-matroska",
+        "dts": "audio/vnd.dts",
+        "dsf": "audio/x-dsf",
+        "dff": "audio/x-dff",
+        "mod": "audio/x-mod",
+        "xm": "audio/x-xm",
+        "it": "audio/x-it",
+        "s3m": "audio/x-s3m",
+        "ra": "audio/vnd.rn-realaudio",
+        "tta": "audio/x-tta"
     ]
 
     /// Resolves the MIME content-type string for a given file extension.
