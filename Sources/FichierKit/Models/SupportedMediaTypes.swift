@@ -64,53 +64,56 @@ public enum SupportedMediaTypes: Sendable {
         .union(audioExtensions)
         .union(documentExtensions)
 
+    private static let extensionTrimCharacters = CharacterSet(charactersIn: ". \t\r\n")
+
+    /// Normalizes a file extension by trimming leading dots/whitespace and lowercasing.
+    private static func normalizedExtension(_ ext: String) -> String {
+        ext.trimmingCharacters(in: extensionTrimCharacters).lowercased()
+    }
+
     /// Returns `true` if the extension represents a supported image, video, audio, or document file.
     public static func isSupported(extension ext: String) -> Bool {
-        allExtensions.contains(ext.lowercased())
+        allExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension represents any audio format.
     public static func isAudio(extension ext: String) -> Bool {
-        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
-        return audioExtensions.contains(cleaned)
+        audioExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension is natively decoded by AVFoundation audio playback.
     public static func isNativeAudio(extension ext: String) -> Bool {
-        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
-        return nativeAudioExtensions.contains(cleaned)
+        nativeAudioExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension requires VLCKit / extended audio demuxing.
     public static func isExtendedAudio(extension ext: String) -> Bool {
-        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
-        return extendedAudioExtensions.contains(cleaned)
+        extendedAudioExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension represents any video format.
     public static func isVideo(extension ext: String) -> Bool {
-        videoExtensions.contains(ext.lowercased())
+        videoExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension is natively decoded by AVFoundation.
     public static func isNativeVideo(extension ext: String) -> Bool {
-        nativeVideoExtensions.contains(ext.lowercased())
+        nativeVideoExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension requires VLCKit / extended demuxing.
     public static func isExtendedVideo(extension ext: String) -> Bool {
-        extendedVideoExtensions.contains(ext.lowercased())
+        extendedVideoExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension represents an image format.
     public static func isImage(extension ext: String) -> Bool {
-        imageExtensions.contains(ext.lowercased())
+        imageExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension represents a document format (PDF).
     public static func isDocument(extension ext: String) -> Bool {
-        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
-        return documentExtensions.contains(cleaned)
+        documentExtensions.contains(normalizedExtension(ext))
     }
 
     /// Returns `true` if the extension represents a PDF document on supported platforms.
@@ -118,14 +121,13 @@ public enum SupportedMediaTypes: Sendable {
         #if os(tvOS)
         return false
         #else
-        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
-        return cleaned == "pdf"
+        return normalizedExtension(ext) == "pdf"
         #endif
     }
 
     /// Returns `true` if the extension represents a GIF image.
     public static func isGIF(extension ext: String) -> Bool {
-        ext.lowercased() == "gif"
+        normalizedExtension(ext) == "gif"
     }
 
     private static let mimeTypesByExtension: [String: String] = [

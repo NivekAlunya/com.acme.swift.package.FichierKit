@@ -19,7 +19,7 @@ import PDFKit
 /// ### Architecture & Concurrency Overview
 /// - **Thread Safety & Concurrency**: Conforms to `Sendable` as an immutable coordinator with atomic filesystem operations.
 ///   Heavy I/O calculations (directory sweeps, eviction, size summation) execute on background detached tasks (`priority: .utility`).
-/// - **Universal Master Thumbnail Dimension (420px)**: Employs a single master dimension of 420 px for all cached thumbnails.
+/// - **Universal Master Thumbnail Dimension (560px)**: Employs a single master dimension of 560 px for all cached thumbnails.
 ///   Whether the user displays List, Compact Grid (120px), Medium Grid (180px), or Large Grid (280px), a single cached file
 ///   satisfies all views with native CoreGraphics scaling, eliminating duplicate downloads and multiple cache files per photo.
 /// - **Dynamic Host Disk Budgeting**: Continuously probes available volume space via `volumeAvailableCapacityForImportantUsageKey`.
@@ -156,7 +156,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         cacheKey(
             for: shareName,
             path: path,
-            dimension: Self.standardThumbnailDimension,
+            dimension: dimension,
             connectionID: connectionID
         )
     }
@@ -182,14 +182,19 @@ nonisolated public final class MediaCacheManager: Sendable {
             size: size,
             modifiedDate: modifiedDate,
             isVideo: isVideo,
-            dimension: Self.standardThumbnailDimension,
+            dimension: dimension,
             connectionID: connectionID
         )
     }
 
     /// Resolves the on-disk URL for a path-based thumbnail key.
-    public func thumbnailURLs(for shareName: String, path: String, connectionID: String = "") -> [URL] {
-        let key = thumbnailKey(for: shareName, path: path, connectionID: connectionID)
+    public func thumbnailURLs(
+        for shareName: String,
+        path: String,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
+        connectionID: String = ""
+    ) -> [URL] {
+        let key = thumbnailKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID)
         return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
     }
 
@@ -201,6 +206,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         size: Int64,
         modifiedDate: Date?,
         isVideo: Bool = false,
+        dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         connectionID: String = ""
     ) -> [URL] {
         let key = thumbnailKey(
@@ -210,6 +216,7 @@ nonisolated public final class MediaCacheManager: Sendable {
             size: size,
             modifiedDate: modifiedDate,
             isVideo: isVideo,
+            dimension: dimension,
             connectionID: connectionID
         )
         return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]

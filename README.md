@@ -19,10 +19,13 @@ Built cleanly in **Swift 6** language mode and structured around **Pure Swift Co
   - **`PhotosMediaSource`**: PhotoKit smart albums (*Recents*, *Favorites*, *Videos*, *Screenshots*), user albums, and album assets with grid layout preference and date/name sorting.
   - **`SharesMediaSource`**: Remote SMB server shares and directory trees keeping folders sorted ahead of files across `.name` (Filename), `.date`, `.size`, and `.type` sort keys.
 - **Source Resolution Cache (`DefaultMediaSourceResolver`)**: Resolves `"photos"` and persisted SMB server IDs into active `MediaSource` / `SMBClientProtocol` instances, with clean teardown (`invalidateSource(id:)`) on edit or removal.
-- **52 Supported Media Extensions (`SupportedMediaTypes`)**:
+- **86 Supported Media Extensions (`SupportedMediaTypes`)** (`85` on tvOS):
   - **28 Image Formats**: Standard raster, animated, and high-efficiency formats (`jpg`, `jpeg`, `jpe`, `jif`, `jfif`, `png`, `heic`, `heif`, `webp`, `avif`, `gif`, `tiff`, `tif`, `bmp`, `ico`, `jp2`, `j2k`, `jpf`, `jpx`) plus Camera RAW (`cr2`, `cr3`, `nef`, `arw`, `dng`, `orf`, `rw2`, `pef`, `raf`).
   - **4 Native Video Formats (`AVPlayerEngine`)**: `mp4`, `mov`, `m4v`, `3gp`.
   - **20 Extended Video Formats (`TVVLCPlayerEngine`)**: `mkv`, `avi`, `webm`, `flv`, `f4v`, `wmv`, `asf`, `ts`, `m2ts`, `mts`, `m2v`, `mpg`, `mpeg`, `vob`, `ogv`, `rm`, `mxf`, `wtv`, `hevc`, `mjpeg`, with MIME resolution via `SupportedMediaTypes.mimeType(for:)`.
+  - **12 Native Audio Formats**: `mp3`, `m4a`, `aac`, `wav`, `aiff`, `aif`, `caf`, `alac`, `flac`, `mp2`, `ac3`, `eac3`.
+  - **21 Extended Audio Formats**: `ogg`, `oga`, `opus`, `wma`, `ape`, `wv`, `mpc`, `spx`, `amr`, `mid`, `midi`, `mod`, `xm`, `it`, `s3m`, `ra`, `dts`, `tta`, `mka`, `dsf`, `dff`.
+  - **1 Document Format (non-tvOS)**: `pdf`.
 - **Per-Source Preference Stores**: Actor-isolated `UserDefaults` stores for per-source sorting (`DefaultMediaSortPreferenceStore`), grid/list view layout (`DefaultMediaLayoutPreferenceStore`), and slideshow settings (`DefaultSlideshowSettingsStore` defaulting to a `4.0s` interval and `.slide` transition).
 
 ### 🌐 Localization & String Catalog
@@ -61,14 +64,14 @@ flowchart LR
 - **Extended Engine (`TVVLCPlayerEngine`)**: Wraps VideoLAN's `VLCKit` (`VLCMediaPlayer`) for non-native containers and codecs, attaching a dedicated `UIView` render drawable (`renderView`), queuing seeks until `isSeekable`, reporting buffering transitions, and discovering LibVLC audio, subtitle, and title chapter streams.
 - **Loopback HTTP Byte-Range Server (`SMBStreamingServer`)**: Pure Swift 6 `NWListener` on `127.0.0.1` handling `HEAD`, `206 Partial Content` (`HTTPRangeParser`, up to `2 MB` chunks), and `200 OK` full-body streaming (`512 KB` chunks) without temporary disk caching.
 - **Custom AVFoundation Byte-Range Delegate (`SMBAVAssetResourceLoaderDelegate`)**: Serves `smbstream://` byte-range requests in `256 KB` chunks via `AMSMB2Client` and tracks in-flight requests through `SMBResourceLoadingTaskTracker` to cancel stale SMB reads immediately on scrub or teardown.
-- **Playback Resume Store (`DefaultVideoPlaybackStore`)**: Actor-isolated resume position persistence ignoring early positions (`< 10s`) and automatically clearing progress near completion (within `15s` of duration).
+- **Playback Resume Store (`VideoPlaybackStore`)**: Actor-isolated / serialized resume position persistence ignoring early positions (`< 10s`) and automatically clearing progress near completion (within `15s` of duration).
 
 ---
 
 ## 🏗️ Architecture & Code Organization
 
 The package adheres to two strict structural principles:
-1. **One Definition (`class`, `struct`, `enum`, `actor`, `protocol`) = One File**: **64 modular Swift files** (`60` library source files across `Models`, `Protocols`, `Sources`, and `Storage` + `4` test and fixture files under `Tests/FichierKitTests/`).
+1. **One Definition (`class`, `struct`, `enum`, `actor`, `protocol`) = One File**: **179 Swift files** (**137** library source files across `Diagnostics`, `Logging`, `Models`, `Navigation`, `Protocols`, `Sources`, `Storage`, and `Theme` + **42** test, mock, and fixture files under `Tests/FichierKitTests/`).
 2. **Pure Swift Concurrency**: Built on `Swift 6` strict concurrency (`actor`, `@MainActor`, `Sendable`, `async/await`, structured `TaskGroup`) with minimal `Sendable` isolation bridges where Apple's C/Obj-C APIs require dispatch queues (`NWBrowser`, `NWConnection`, `AVAssetResourceLoader`).
 
 ### Directory Structure
@@ -81,80 +84,17 @@ com.acme.swift.package.FichierKit/
 │
 ├── Sources/
 │   └── FichierKit/
-│       ├── Models/                                # 23 Sendable domain & state models
-│       │   ├── DiscoveredHost.swift               # Bonjour-advertised SMB host record
-│       │   ├── MediaFormatHelper.swift            # Byte-count and localized date formatters
-│       │   ├── MediaItemType.swift                # folder / image / video item enum
-│       │   ├── MediaSortKey.swift                 # Sort key enum (name, date, size, type)
-│       │   ├── MediaSortOrder.swift               # Sort direction enum (ascending, descending)
-│       │   ├── MediaSortPreference.swift          # Persisted sort key + order pair
-│       │   ├── MediaSourceItem.swift              # Canonical item returned by MediaSource
-│       │   ├── MediaSourceLayout.swift            # Grid vs List browser layout enum
-│       │   ├── PhotosAuthorizationStatus.swift    # PhotoKit permission status enum
-│       │   ├── PlayerAudioTrack.swift             # Audio track metadata model
-│       │   ├── PlayerChapter.swift                # Embedded video chapter marker model
-│       │   ├── PlayerEngineKind.swift             # Engine kind enum (native vs extended)
-│       │   ├── PlayerPlaybackState.swift          # Discrete playback state enum
-│       │   ├── PlayerSeekPrecision.swift          # Seek keyframe tolerance strategy enum
-│       │   ├── PlayerSubtitleTrack.swift          # Subtitle / closed-caption track model
-│       │   ├── SMBError.swift                     # Localized SMB connectivity & auth errors
-│       │   ├── SMBServerFormModel.swift           # SMB connection form state & host normalization
-│       │   ├── SavedSMBConnection.swift           # Persisted SMB connection configuration
-│       │   ├── ServerCardItem.swift               # tvOS SMB server card display model
-│       │   ├── ServerConnectionStatus.swift       # Online / Offline / Connecting / Unknown status
-│       │   ├── SlideDirection.swift               # Photo transition direction enum
-│       │   ├── SlideshowTransitionStyle.swift     # Slideshow animation style enum (fade, slide)
-│       │   └── SupportedMediaTypes.swift          # 52 image/video extensions & MIME lookup
-│       │
-│       ├── Protocols/                             # 11 Sendable service & store abstractions
-│       │   ├── MediaLayoutPreferenceStoreProtocol.swift # Per-source layout preference contract
-│       │   ├── MediaSortPreferenceStoreProtocol.swift   # Per-source sort preference contract
-│       │   ├── MediaSource.swift                  # Paginated media backend abstraction
-│       │   ├── MediaSourceResolverProtocol.swift  # Source resolution & invalidation contract
-│       │   ├── PlayerEngine.swift                 # Unified AVPlayer / VLCKit playback contract
-│       │   ├── SMBClientProtocol.swift            # SMB share, directory, file & range contract
-│       │   ├── SMBConnectionValidatorProtocol.swift # Pre-save credential & share check contract
-│       │   ├── SMBHostDiscoveryProtocol.swift     # Bonjour host discovery contract
-│       │   ├── SMBServerStoreProtocol.swift       # Server metadata & reachability contract
-│       │   ├── SlideshowSettingsStoreProtocol.swift # Slideshow interval & transition contract
-│       │   └── VideoPlaybackStoreProtocol.swift   # Video resume timestamp contract
-│       │
-│       ├── Sources/                               # 10 media backends, networking & player engines
-│       │   ├── AMSMB2Client.swift                 # Actor-isolated libsmb2 / AMSMB2 SMB client
-│       │   ├── AVPlayerEngine.swift               # Native AVFoundation PlayerEngine implementation
-│       │   ├── DefaultMediaSourceResolver.swift   # Default MediaSource & SMB client resolver actor
-│       │   ├── DefaultSMBConnectionValidator.swift # AMSMB2-backed connection & share validator
-│       │   ├── HTTPRangeParser.swift              # HTTP Range: bytes=... parser
-│       │   ├── PhotosMediaSource.swift            # PhotoKit album & asset MediaSource backend
-│       │   ├── SMBHostDiscovery.swift             # NWBrowser Bonjour (_smb._tcp) IPv4 scanner
-│       │   ├── SMBStreamingServer.swift           # Pure Swift 6 127.0.0.1 HTTP range streamer
-│       │   ├── SharesMediaSource.swift            # SMB share & directory MediaSource backend
-│       │   └── TVVLCPlayerEngine.swift            # LibVLC / VLCKit PlayerEngine implementation
-│       │
-│       └── Storage/                               # 16 persistence stores, caches & loaders
-│           ├── DefaultMediaLayoutPreferenceStore.swift # UserDefaults layout store actor
-│           ├── DefaultMediaSortPreferenceStore.swift   # UserDefaults sort preference store actor
-│           ├── DefaultSMBServerStore.swift        # Saved SMB connections & reachability probe actor
-│           ├── DefaultSlideshowSettingsStore.swift # UserDefaults slideshow settings store actor
-│           ├── DefaultVideoPlaybackStore.swift    # UserDefaults video resume store actor
-│           ├── PhotoFullImageLoader.swift         # Full-resolution (4K) PhotoKit image loader actor
-│           ├── PhotoThumbnailLoader.swift         # PhotoKit thumbnail & video poster actor
-│           ├── PhotoVideoLoader.swift             # PhotoKit playable URL / Slow-Mo exporter actor
-│           ├── SMBAVAssetResourceLoaderDelegate.swift # Custom smbstream:// AVAsset loader delegate
-│           ├── SMBImageLoader.swift               # Bounded NSCache SMB & local image decoder actor
-│           ├── SMBPasswordStore.swift             # Keychain credential store actor
-│           ├── SMBResourceLoadingTaskTracker.swift # Task cancellation registry for resource loader
-│           ├── SMBVideoThumbnailLimiter.swift     # FIFO concurrency limiter actor
-│           ├── SMBVideoThumbnailLoader.swift      # Native & VLC video thumbnail generator actor
-│           ├── VLCVideoThumbnailActor.swift       # Serialized LibVLC thumbnailer actor with watchdog
-│           └── VLCVideoThumbnailSession.swift     # @MainActor VLCMediaThumbnailer delegate bridge
+│       ├── Diagnostics/                           # 2 crash reporting & store files
+│       ├── Logging/                               # 1 structured logging utility (FichierKitLog)
+│       ├── Models/                                # 40 Sendable domain & state models
+│       ├── Navigation/                            # 2 cross-platform NavigationRouter & breadcrumb types
+│       ├── Protocols/                             # 14 Sendable service, cache, & engine abstractions
+│       ├── Sources/                               # 25 media backends (Photos, Shares, LocalFolder), networking & player engines
+│       ├── Storage/                               # 44 persistence stores, caches, resource loaders & thumbnailers
+│       └── Theme/                                 # 9 cross-platform theme palette & appearance mode types
 │
 └── Tests/
-    └── FichierKitTests/                           # 4 test & fixture files (28 tests in 2 suites)
-        ├── FichierKitTests.swift                  # Sources, models, sorting, stores, streaming & engine tests
-        ├── MockSMBClient.swift                    # Sendable in-memory SMBClientProtocol mock
-        ├── SMBVideoThumbnailTests.swift           # Native/VLC thumbnail, loopback HTTP & limiter tests
-        └── VideoTestFixtureGenerator.swift        # H.264 .mp4 AVAssetWriter test fixture builder
+    └── FichierKitTests/                           # 42 Swift Testing files (193 @Test cases) + Mocks/ & fixtures
 ```
 
 ### Concurrency Architecture
@@ -241,10 +181,11 @@ sequenceDiagram
 ## 📦 Dependencies & Requirements
 
 ### Platform Requirements
-- **iOS 18.0+** / **tvOS 18.0+**
+- **iOS 18.0+** / **tvOS 18.0+** / **macOS 15.0+**
 - **Swift 6.0** language mode (`swift-tools-version: 6.2`)
 
-### External Dependencies
+### External & Local Dependencies
+- **Wappn** (`../com.acme.ios.package.Wappn`): Local logging and shared utilities package.
 - **[AMSMB2](https://github.com/amosavian/AMSMB2.git)** (`>= 4.0.3`):
   Swift wrapper around `libsmb2`, providing SMB2 and SMB3 client connectivity over TCP port 445.
 - **[VLCKit](https://github.com/videolan/vlckit.git)** (`exact: 4.0.0-a25`):
@@ -281,7 +222,7 @@ Host applications integrating `FichierKit` features should declare:
    ```swift
    import FichierKit
    ```
-3. Run the unit test suite (**28 tests in 2 suites**: `FichierKitTests` and `SMBVideoThumbnailTests`) against an iOS or tvOS Simulator:
+3. Run the unit test suite (**193 Swift Testing `@Test` cases across 42 test/mock files** under `Tests/FichierKitTests/`) against an iOS or tvOS Simulator:
    ```bash
    xcodebuild test -scheme FichierKit -destination "platform=tvOS Simulator,name=Apple TV 4K (3rd generation)"
    ```
