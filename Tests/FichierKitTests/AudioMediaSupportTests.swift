@@ -63,12 +63,18 @@ struct AudioMediaSupportTests {
         let image = MediaSourceItem(id: "1", name: "photo.jpg", path: "photo.jpg", type: .image)
         let video = MediaSourceItem(id: "2", name: "movie.mp4", path: "movie.mp4", type: .video)
         let audio = MediaSourceItem(id: "3", name: "song.flac", path: "song.flac", type: .audio)
+        #if !os(tvOS)
         let document = MediaSourceItem(id: "4", name: "notes.pdf", path: "notes.pdf", type: .document)
-
         let sorted = [document, audio, video, image].sorted(
             by: MediaSourceItemSortComparator.areInOrder(sortKey: .kind, order: .ascending)
         )
         #expect(sorted.map(\.id) == ["1", "2", "3", "4"])
+        #else
+        let sorted = [audio, video, image].sorted(
+            by: MediaSourceItemSortComparator.areInOrder(sortKey: .kind, order: .ascending)
+        )
+        #expect(sorted.map(\.id) == ["1", "2", "3"])
+        #endif
     }
 
     @Test("Formats audio badge style and color with whitespace trimming and fallback")

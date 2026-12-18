@@ -68,7 +68,7 @@ struct FolderCoverImageMatcherTests {
             MediaSourceItem(id: "1", name: "01 - Intro.mp3", path: "Album/01 - Intro.mp3", type: .audio),
             MediaSourceItem(id: "2", name: "scan_10.jpg", path: "Album/scan_10.jpg", type: .image),
             MediaSourceItem(id: "3", name: "scan_2.png", path: "Album/scan_2.png", type: .image),
-            MediaSourceItem(id: "4", name: "aaa.pdf", path: "Album/aaa.pdf", type: .document)
+            MediaSourceItem(id: "4", name: "aaa", path: "Album/aaa", type: .folder)
         ]
 
         let selected = FolderCoverImageMatcher.selectCoverItem(
@@ -84,7 +84,7 @@ struct FolderCoverImageMatcherTests {
 
         let nonImages = [
             MediaSourceItem(id: "1", name: "song.mp3", path: "song.mp3", type: .audio),
-            MediaSourceItem(id: "2", name: "notes.pdf", path: "notes.pdf", type: .document)
+            MediaSourceItem(id: "2", name: "subfolder", path: "subfolder", type: .folder)
         ]
         #expect(FolderCoverImageMatcher.selectCoverItem(forAudioFileName: "song.mp3", from: nonImages) == nil)
     }
