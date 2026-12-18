@@ -62,6 +62,9 @@ public final class MediaDetailStore {
     /// In-memory mirror of persisted detail strings keyed by `MediaDetailDiskStore.persistenceKey(for:)`.
     private var persistedDetails: [String: String]
 
+    /// Deterministic insertion/access order for bounded FIFO/LRU eviction of `persistedDetails`.
+    private var persistedKeyOrder: [String]
+
     /// Keys that failed or timed out during this session so folder re-entries don't repeatedly re-probe them.
     private var failedKeys: Set<String> = []
 
@@ -73,7 +76,9 @@ public final class MediaDetailStore {
 
     public init(diskFileURL: URL? = nil) {
         self.diskStore = MediaDetailDiskStore(fileURL: diskFileURL)
-        self.persistedDetails = MediaDetailDiskStore.loadSnapshot(from: diskFileURL)
+        let loaded = MediaDetailDiskStore.loadSnapshot(from: diskFileURL)
+        self.persistedDetails = loaded
+        self.persistedKeyOrder = Array(loaded.keys)
     }
 
     /// Updates whether video playback is currently active so remote SMB detail probes yield to playback.
@@ -180,6 +185,7 @@ public final class MediaDetailStore {
         parsedResolutionCache.removeAllObjects()
         parsedDurationCache.removeAllObjects()
         persistedDetails.removeAll()
+        persistedKeyOrder.removeAll()
         failedKeys.removeAll()
         revision &+= 1
         Task { [diskStore] in
@@ -225,11 +231,12 @@ public final class MediaDetailStore {
         if let result, !result.isEmpty {
             registerDetail(result, for: itemID)
             persistedDetails[diskKey] = result
-            if persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries {
-                let excess = persistedDetails.count - MediaDetailDiskStore.maxPersistedEntries
-                for key in persistedDetails.keys.prefix(excess) {
-                    persistedDetails.removeValue(forKey: key)
-                }
+            persistedKeyOrder.removeAll { $0 == diskKey }
+            persistedKeyOrder.append(diskKey)
+            while persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries,
+                  let evictedKey = persistedKeyOrder.first {
+                persistedKeyOrder.removeFirst()
+                persistedDetails.removeValue(forKey: evictedKey)
             }
             let snapshot = persistedDetails
             Task { [diskStore] in
