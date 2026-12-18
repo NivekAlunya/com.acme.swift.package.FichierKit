@@ -39,6 +39,12 @@ public enum MediaFormatStyle: Sendable {
             return (label, color, "play.fill")
         }
 
+        if type == .audio {
+            let label = rawExt.isEmpty ? "AUDIO" : rawExt.uppercased()
+            let color = audioColor(forExtension: lowerExt)
+            return (label, color, "music.note")
+        }
+
         let resolvedSubtype = photoSubtype ?? PhotoSubtype.from(extension: lowerExt)
         let label = resolvedSubtype.badgeLabel ?? (rawExt.isEmpty ? "PHOTO" : rawExt.uppercased())
         let color = photoColor(forExtension: lowerExt, subtype: resolvedSubtype)
@@ -127,10 +133,35 @@ public enum MediaFormatStyle: Sendable {
         "tiff": .indigo
     ]
 
+    private static let audioColorsByExtension: [String: Color] = [
+        "mp3": .pink,
+        "m4a": .pink,
+        "aac": .pink,
+        "flac": .teal,
+        "alac": .teal,
+        "wav": .indigo,
+        "aiff": .indigo,
+        "aif": .indigo,
+        "caf": .indigo,
+        "ogg": .orange,
+        "oga": .orange,
+        "opus": .orange,
+        "wma": .purple,
+        "mka": .purple,
+        "dsf": .mint,
+        "dff": .mint
+    ]
+
     /// Returns the accent color for a video extension.
     public static func videoColor(forExtension ext: String) -> Color {
         let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
         return videoColorsByExtension[normalized] ?? Color(white: 0.30)
+    }
+
+    /// Returns the accent color for an audio extension.
+    public static func audioColor(forExtension ext: String) -> Color {
+        let normalized = ext.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        return audioColorsByExtension[normalized] ?? .pink
     }
 
     /// Returns the accent color for a photo or document extension, factoring in `PhotoSubtype`.

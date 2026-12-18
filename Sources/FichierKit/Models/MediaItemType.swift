@@ -10,6 +10,7 @@ public enum MediaItemType: Sendable, Hashable, Equatable {
     case folder
     case image
     case video
+    case audio
     #if !os(tvOS)
     case document
     #endif
@@ -22,6 +23,9 @@ public enum MediaItemType: Sendable, Hashable, Equatable {
         }
         if SupportedMediaTypes.isVideo(extension: cleanExt) {
             return .video
+        }
+        if SupportedMediaTypes.isAudio(extension: cleanExt) {
+            return .audio
         }
         #if !os(tvOS)
         if SupportedMediaTypes.isDocument(extension: cleanExt) {
