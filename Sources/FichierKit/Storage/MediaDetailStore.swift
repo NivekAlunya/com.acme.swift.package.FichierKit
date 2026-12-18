@@ -62,7 +62,8 @@ public final class MediaDetailStore {
     /// In-memory mirror of persisted detail strings keyed by `MediaDetailDiskStore.persistenceKey(for:)`.
     private var persistedDetails: [String: String]
 
-    /// Deterministic insertion/access order for bounded FIFO/LRU eviction of `persistedDetails`.
+    /// Session write-order (FIFO) key queue for bounded eviction of `persistedDetails`
+    /// (cold-start order reflects the loaded JSON dictionary snapshot).
     private var persistedKeyOrder: [String]
 
     /// Keys that failed or timed out during this session so folder re-entries don't repeatedly re-probe them.

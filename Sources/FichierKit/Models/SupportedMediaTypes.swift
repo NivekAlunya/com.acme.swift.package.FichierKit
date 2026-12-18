@@ -64,9 +64,11 @@ public enum SupportedMediaTypes: Sendable {
         .union(audioExtensions)
         .union(documentExtensions)
 
+    private static let extensionTrimCharacters = CharacterSet(charactersIn: ". \t\r\n")
+
     /// Normalizes a file extension by trimming leading dots/whitespace and lowercasing.
     private static func normalizedExtension(_ ext: String) -> String {
-        ext.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased()
+        ext.trimmingCharacters(in: extensionTrimCharacters).lowercased()
     }
 
     /// Returns `true` if the extension represents a supported image, video, audio, or document file.
