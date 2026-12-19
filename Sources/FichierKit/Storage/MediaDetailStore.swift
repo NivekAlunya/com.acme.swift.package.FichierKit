@@ -292,9 +292,7 @@ public final class MediaDetailStore {
                 return MediaFormatHelper.formatDuration(dur)
             }
         } else if SupportedMediaTypes.isImage(extension: ext) {
-            return await Task.detached(priority: .utility) {
-                Self.parseLocalImageDimensions(url: url)
-            }.value
+            return await Self.parseLocalImageDimensions(url: url)
         }
 
         return nil
@@ -367,9 +365,7 @@ public final class MediaDetailStore {
             }
             guard !prefix.isEmpty else { return nil }
 
-            return await Task.detached(priority: .utility) {
-                Self.parsePrefixImageDimensions(data: prefix)
-            }.value
+            return await Self.parsePrefixImageDimensions(data: prefix)
         } else if (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
             || SupportedMediaTypes.isNativeAudio(extension: ext) {
             // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 6.0s timeout
@@ -417,35 +413,36 @@ public final class MediaDetailStore {
 
     // MARK: - Non-isolated Background Image Parsers
 
-    private nonisolated static func parseLocalImageDimensions(url: URL) -> String? {
+    private nonisolated static func parseLocalImageDimensions(url: URL) async -> String? {
+        guard !Task.isCancelled else { return nil }
         #if canImport(ImageIO)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
-            return nil
-        }
-        let w = props[kCGImagePropertyPixelWidth] as? Int
-        let h = props[kCGImagePropertyPixelHeight] as? Int
-        if let w, let h, w > 0, h > 0 {
-            return MediaFormatHelper.formatDimensions(width: w, height: h)
-        }
-        #endif
+        return extractImageDimensions(from: CGImageSourceCreateWithURL(url as CFURL, options))
+        #else
         return nil
+        #endif
     }
 
-    private nonisolated static func parsePrefixImageDimensions(data: Data) -> String? {
+    private nonisolated static func parsePrefixImageDimensions(data: Data) async -> String? {
+        guard !Task.isCancelled else { return nil }
         #if canImport(ImageIO)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData, options),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+        return extractImageDimensions(from: CGImageSourceCreateWithData(data as CFData, options))
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(ImageIO)
+    private nonisolated static func extractImageDimensions(from source: CGImageSource?) -> String? {
+        guard let source,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0 else {
             return nil
         }
-        let w = props[kCGImagePropertyPixelWidth] as? Int
-        let h = props[kCGImagePropertyPixelHeight] as? Int
-        if let w, let h, w > 0, h > 0 {
-            return MediaFormatHelper.formatDimensions(width: w, height: h)
-        }
-        #endif
-        return nil
+        return MediaFormatHelper.formatDimensions(width: w, height: h)
     }
+    #endif
 }
