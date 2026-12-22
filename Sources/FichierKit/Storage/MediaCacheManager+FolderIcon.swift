@@ -95,7 +95,7 @@ extension MediaCacheManager {
     #if canImport(UIKit)
     /// Links a child's thumbnail to its parent folder as the folder icon.
     ///
-    /// Automatically downsamples full-resolution inputs to `standardThumbnailDimension` (560px)
+    /// Automatically downsamples full-resolution inputs to `standardThumbnailDimension` (440px)
     /// off the main thread before encoding to prevent disk bloat and memory spikes.
     ///
     /// - Parameters:
@@ -218,7 +218,7 @@ extension MediaCacheManager {
             legacyFolderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID)
         ]
         return keys.contains { key in
-            fileManager.fileExists(atPath: thumbnailsDirectory.appendingPathComponent("\(key).jpg").path)
+            hasThumbnail(for: key)
         }
     }
     #endif

@@ -21,7 +21,7 @@ public actor SMBVideoThumbnailLoader {
     public static let shared = SMBVideoThumbnailLoader()
 
     /// Canonical bounding pixel dimension shared across list rows and grid cards to avoid duplicate fetches.
-    public static let standardMaxDimension: CGFloat = 560
+    public static let standardMaxDimension: CGFloat = MediaCacheManager.standardThumbnailDimension
 
     #if canImport(UIKit)
     private let thumbnailCache: NSCache<NSString, UIImage> = {
