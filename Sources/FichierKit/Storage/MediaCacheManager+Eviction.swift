@@ -59,6 +59,9 @@ extension MediaCacheManager {
         guard !Task.isCancelled else { return }
         await diskActor.evictFilesIfNeeded(in: documentsDirectory, limitBytes: docLimit, keeping: protecting)
         guard !Task.isCancelled else { return }
+        // Reclaim disk space from pre-HEIC thumbnail files that are no longer read.
+        await diskActor.removeFiles(in: thumbnailsDirectory, withExtension: "jpg")
+        guard !Task.isCancelled else { return }
         await diskActor.evictFilesIfNeeded(in: thumbnailsDirectory, limitBytes: thumbLimit)
     }
 

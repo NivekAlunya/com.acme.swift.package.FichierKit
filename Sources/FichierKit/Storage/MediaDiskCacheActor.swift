@@ -157,7 +157,7 @@ public actor MediaDiskCacheActor {
         return total
     }
     
-    /// Evicts oldest accessed files (FIFO) within a directory until total size falls below `limitBytes`.
+    /// Evicts oldest modified files (FIFO) within a directory until total size falls below `limitBytes`.
     ///
     /// - Parameters:
     ///   - directory: Target directory to sweep.
@@ -170,22 +170,25 @@ public actor MediaDiskCacheActor {
             options: [.skipsHiddenFiles]
         ) else { return }
         
+        let now = Date()
         var files: [(url: URL, size: Int64, date: Date)] = []
         var totalSize: Int64 = 0
         
         for case let fileURL as URL in enumerator {
-            if fileURL.pathExtension == "part" {
-                do {
-                    try fileManager.removeItem(at: fileURL)
-                } catch {
-                    logd("Failed to remove part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
-                }
-                continue
-            }
             guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
                   let size = values.fileSize else { continue }
             let fileSize = Int64(size)
             let date = values.contentModificationDate ?? Date.distantPast
+            if fileURL.pathExtension == "part" {
+                if !protectedURLs.contains(fileURL), now.timeIntervalSince(date) > 3600 {
+                    do {
+                        try fileManager.removeItem(at: fileURL)
+                    } catch {
+                        logd("Failed to remove stale part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                continue
+            }
             totalSize += fileSize
             files.append((url: fileURL, size: fileSize, date: date))
         }
@@ -230,6 +233,28 @@ public actor MediaDiskCacheActor {
                         logd("Failed to remove stale part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
                     }
                 }
+            }
+        }
+    }
+
+    /// Removes legacy files matching `fileExtension` (case-insensitive) inside `directory`.
+    public func removeFiles(in directory: URL, withExtension fileExtension: String) {
+        let targetExt = fileExtension.lowercased()
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension.lowercased() == targetExt,
+                  (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                continue
+            }
+            do {
+                try fileManager.removeItem(at: fileURL)
+            } catch {
+                logd("Failed to remove legacy cache file \(fileURL.lastPathComponent): \(error.localizedDescription)")
             }
         }
     }

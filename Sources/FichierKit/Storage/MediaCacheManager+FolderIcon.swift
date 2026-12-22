@@ -127,13 +127,15 @@ extension MediaCacheManager {
         }
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            let maxDim = max(image.size.width, image.size.height)
+            let pixelWidth = image.size.width * image.scale
+            let pixelHeight = image.size.height * image.scale
+            let maxDim = max(pixelWidth, pixelHeight)
             let thumbnailToSave: UIImage
             if maxDim > Self.standardThumbnailDimension {
                 let scale = Self.standardThumbnailDimension / maxDim
                 let targetSize = CGSize(
-                    width: max(1, (image.size.width * scale).rounded()),
-                    height: max(1, (image.size.height * scale).rounded())
+                    width: max(1, (pixelWidth * scale).rounded()),
+                    height: max(1, (pixelHeight * scale).rounded())
                 )
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1.0
@@ -144,9 +146,10 @@ extension MediaCacheManager {
             } else {
                 thumbnailToSave = image
             }
-            await self.saveThumbnailAsync(thumbnailToSave, for: key)
+            guard let encodedData = Self.encodeThumbnailData(thumbnailToSave) else { return }
+            await self.saveThumbnailDataAsync(encodedData, for: key)
             for fallbackKey in ancestorFallbackKeys {
-                await self.saveThumbnailAsync(thumbnailToSave, for: fallbackKey)
+                await self.saveThumbnailDataAsync(encodedData, for: fallbackKey)
             }
             await MainActor.run {
                 FolderIconRevisionStore.shared.bump()

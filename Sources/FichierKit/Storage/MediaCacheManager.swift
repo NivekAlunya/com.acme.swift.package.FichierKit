@@ -273,10 +273,28 @@ nonisolated public final class MediaCacheManager: Sendable {
         return UIImage(data: data)
     }
 
-    /// Encodes a thumbnail as HEIC data.
-    private static func encodeThumbnailData(_ image: UIImage) -> Data? {
+    /// Encodes a thumbnail as HEIC data, preserving `imageOrientation` and handling non-`CGImage` inputs.
+    static func encodeThumbnailData(_ image: UIImage) -> Data? {
         #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
-        guard let cgImage = image.cgImage else { return nil }
+        let cgImage: CGImage
+        let orientation: CGImagePropertyOrientation
+        if let backingCGImage = image.cgImage {
+            cgImage = backingCGImage
+            orientation = cgImagePropertyOrientation(for: image.imageOrientation)
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            let rendered = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+            guard let renderedCGImage = rendered.cgImage else {
+                loge("Failed to materialize CGImage for HEIC thumbnail encoding")
+                return nil
+            }
+            cgImage = renderedCGImage
+            orientation = .up
+        }
+
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             output as CFMutableData,
@@ -284,18 +302,39 @@ nonisolated public final class MediaCacheManager: Sendable {
             1,
             nil
         ) else {
+            loge("Failed to create HEIC image destination for thumbnail encoding")
             return nil
         }
         let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: heicCompressionQuality
+            kCGImageDestinationLossyCompressionQuality: heicCompressionQuality,
+            kCGImagePropertyOrientation: orientation.rawValue
         ]
         CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
-        guard CGImageDestinationFinalize(destination), output.length > 0 else { return nil }
+        guard CGImageDestinationFinalize(destination), output.length > 0 else {
+            loge("Failed to finalize HEIC thumbnail data")
+            return nil
+        }
         return output as Data
         #else
         return nil
         #endif
     }
+
+    #if canImport(ImageIO)
+    private static func cgImagePropertyOrientation(for orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .upMirrored: return .upMirrored
+        case .down: return .down
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .right: return .right
+        case .rightMirrored: return .rightMirrored
+        case .left: return .left
+        @unknown default: return .up
+        }
+    }
+    #endif
     
     /// Writes an image thumbnail to disk atomically as HEIC.
     ///
@@ -312,15 +351,20 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
     }
     
-    /// Asynchronously saves an image thumbnail to disk as HEIC isolated on `MediaDiskCacheActor`.
-    public func saveThumbnailAsync(_ image: UIImage, for key: String) async {
-        guard let data = Self.encodeThumbnailData(image) else { return }
+    /// Asynchronously writes pre-encoded HEIC thumbnail data to disk isolated on `MediaDiskCacheActor`.
+    func saveThumbnailDataAsync(_ data: Data, for key: String) async {
         let fileURL = thumbnailURL(for: key)
         do {
             try await diskActor.writeData(data, to: fileURL)
         } catch {
             loge("Failed to write thumbnail asynchronously: \(error.localizedDescription)")
         }
+    }
+
+    /// Asynchronously saves an image thumbnail to disk as HEIC isolated on `MediaDiskCacheActor`.
+    public func saveThumbnailAsync(_ image: UIImage, for key: String) async {
+        guard let data = Self.encodeThumbnailData(image) else { return }
+        await saveThumbnailDataAsync(data, for: key)
     }
     #endif
     
