@@ -240,8 +240,7 @@ public actor SMBVideoThumbnailLoader {
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
-        let estimatedCost = Int(image.size.width * image.size.height * 4)
-        thumbnailCache.setObject(image, forKey: key as NSString, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(image, forKey: key as NSString, cost: image.estimatedDecodedByteCost)
     }
 
     // MARK: - Private SMB Stream Fetching

@@ -172,8 +172,7 @@ public actor SMBImageLoader {
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
-        let estimatedCost = Int(image.size.width * image.size.height * 4)
-        thumbnailCache.setObject(image, forKey: key as NSString, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(image, forKey: key as NSString, cost: image.estimatedDecodedByteCost)
     }
 
     private nonisolated static func canonicalThumbnailDimension(for targetSize: CGSize) -> CGFloat {
@@ -214,8 +213,7 @@ public actor SMBImageLoader {
             return nil
         }
 
-        let estimatedCost = Int(decoded.size.width * decoded.size.height * 4)
-        thumbnailCache.setObject(decoded, forKey: cacheKey, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(decoded, forKey: cacheKey, cost: decoded.estimatedDecodedByteCost)
         return decoded
     }
 
@@ -263,8 +261,7 @@ public actor SMBImageLoader {
             return nil
         }
 
-        let estimatedCost = Int(decoded.size.width * decoded.size.height * 4)
-        fullImageCache.setObject(decoded, forKey: cacheKey, cost: max(1, estimatedCost))
+        fullImageCache.setObject(decoded, forKey: cacheKey, cost: decoded.estimatedDecodedByteCost)
         return decoded
     }
 

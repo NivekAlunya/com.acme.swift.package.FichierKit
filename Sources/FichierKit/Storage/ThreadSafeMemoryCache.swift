@@ -17,6 +17,16 @@ nonisolated public final class ThreadSafeMemoryCache<Key: AnyObject, Value: AnyO
     /// Underlying system `NSCache` managing LRU eviction and memory pressure purges.
     private let cache = NSCache<Key, Value>()
     
+    /// Maximum number of objects allowed before LRU eviction occurs (`0` means unbounded).
+    public var countLimit: Int {
+        cache.countLimit
+    }
+
+    /// Maximum aggregate cost threshold in bytes (`0` means unbounded).
+    public var totalCostLimit: Int {
+        cache.totalCostLimit
+    }
+
     /// Initializes a memory cache with optional entry count and cost constraints.
     ///
     /// - Parameters:
