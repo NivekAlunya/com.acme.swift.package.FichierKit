@@ -157,9 +157,17 @@ public final class MediaDetailStore {
         return nil
     }
 
-    /// Stores a resolved media detail descriptor in the in-memory cache.
+    /// Stores a resolved media detail descriptor in the in-memory cache and notifies observers only on change.
     public func registerDetail(_ detail: String, for itemID: String) {
         guard !detail.isEmpty else { return }
+        let previous = cache.object(forKey: itemID as NSString) as String?
+        populateMemoryCache(detail, for: itemID)
+        if previous != detail {
+            revision &+= 1
+        }
+    }
+
+    private func populateMemoryCache(_ detail: String, for itemID: String) {
         let key = itemID as NSString
         cache.setObject(detail as NSString, forKey: key)
         if let (w, h) = MediaFormatHelper.parseDimensions(detail), w > 0, h > 0 {
@@ -177,7 +185,6 @@ public final class MediaDetailStore {
         } else {
             parsedDurationCache.removeObject(forKey: key)
         }
-        revision &+= 1
     }
 
     /// Clears all cached media detail records from memory and disk.

@@ -146,7 +146,7 @@ extension MediaCacheManager {
             } else {
                 thumbnailToSave = image
             }
-            guard let encodedData = Self.encodeThumbnailData(thumbnailToSave) else { return }
+            guard let encodedData = await Self.encodeThumbnailDataAsync(thumbnailToSave) else { return }
             await self.saveThumbnailDataAsync(encodedData, for: key)
             for fallbackKey in ancestorFallbackKeys {
                 await self.saveThumbnailDataAsync(encodedData, for: fallbackKey)

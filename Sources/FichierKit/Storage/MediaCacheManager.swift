@@ -95,6 +95,9 @@ nonisolated public final class MediaCacheManager: Sendable {
 
     /// HEIC lossy compression quality used for persisted thumbnails.
     private static let heicCompressionQuality: CGFloat = 0.68
+
+    /// Caps concurrent HEIC encodes so VideoToolbox / CPU aren't saturated during cold-cache bursts.
+    private static let heicEncodeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
     
     // MARK: - Key Hashing
     
@@ -351,6 +354,15 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
     }
     
+    /// Encodes a thumbnail as HEIC off the caller's executor under a bounded concurrency limit.
+    static func encodeThumbnailDataAsync(_ image: UIImage) async -> Data? {
+        try? await heicEncodeLimiter.withPermit {
+            await Task.detached(priority: .utility) {
+                encodeThumbnailData(image)
+            }.value
+        }
+    }
+
     /// Asynchronously writes pre-encoded HEIC thumbnail data to disk isolated on `MediaDiskCacheActor`.
     func saveThumbnailDataAsync(_ data: Data, for key: String) async {
         let fileURL = thumbnailURL(for: key)
@@ -363,7 +375,7 @@ nonisolated public final class MediaCacheManager: Sendable {
 
     /// Asynchronously saves an image thumbnail to disk as HEIC isolated on `MediaDiskCacheActor`.
     public func saveThumbnailAsync(_ image: UIImage, for key: String) async {
-        guard let data = Self.encodeThumbnailData(image) else { return }
+        guard let data = await Self.encodeThumbnailDataAsync(image) else { return }
         await saveThumbnailDataAsync(data, for: key)
     }
     #endif
