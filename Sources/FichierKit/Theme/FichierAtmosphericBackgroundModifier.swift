@@ -11,6 +11,7 @@ public struct FichierAtmosphericBackgroundModifier: ViewModifier {
     @Environment(\.fichierTheme) private var theme
     #if !os(tvOS)
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(FichierThemeStore.self) private var themeStore: FichierThemeStore?
     #endif
 
     public init() {}
@@ -21,7 +22,8 @@ public struct FichierAtmosphericBackgroundModifier: ViewModifier {
             theme.atmosphericBackground
                 .ignoresSafeArea()
             #else
-            if theme.showsAtmosphericBackground(in: colorScheme) {
+            let effectiveScheme = themeStore?.appearanceMode.colorScheme ?? colorScheme
+            if theme.showsAtmosphericBackground(in: effectiveScheme) {
                 theme.atmosphericBackground
                     .ignoresSafeArea()
             }

@@ -15,7 +15,8 @@ public struct FichierThemeEnvironmentModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let resolvedPalette = themeStore.skin.palette(for: colorScheme)
+        let effectiveScheme = themeStore.appearanceMode.colorScheme ?? colorScheme
+        let resolvedPalette = themeStore.skin.palette(for: effectiveScheme)
         content
             .environment(themeStore)
             .environment(\.fichierTheme, resolvedPalette)
