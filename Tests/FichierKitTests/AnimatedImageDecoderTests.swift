@@ -5,12 +5,43 @@
 
 #if canImport(UIKit)
 import Foundation
+import ImageIO
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import FichierKit
 
 @Suite("AnimatedImageDecoder Tests")
 struct AnimatedImageDecoderTests {
+
+    private func makeAnimatedGIF(size: CGSize, frameCount: Int, frameDelay: Double) throws -> Data {
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(data, UTType.gif.identifier as CFString, frameCount, nil)
+        )
+        let fileProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ]
+        CGImageDestinationSetProperties(destination, fileProps as CFDictionary)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let frameProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: frameDelay]
+        ]
+        for index in 0..<frameCount {
+            let color: UIColor = index.isMultiple(of: 2) ? .systemBlue : .systemGreen
+            let frame = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+            if let cgImage = frame.cgImage {
+                CGImageDestinationAddImage(destination, cgImage, frameProps as CFDictionary)
+            }
+        }
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
 
     @Test("Corrupt data returns nil or fallback")
     func testCorruptDataFallback() {
@@ -45,6 +76,49 @@ struct AnimatedImageDecoderTests {
             #expect(image.duration >= 0.29 && image.duration <= 0.31)
         }
     }
+
+    @Test("Single-frame image is downsampled to maxPixelSize")
+    func singleFrameRespectsMaxPixelSize() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let pngData = try #require(
+            UIGraphicsImageRenderer(size: CGSize(width: 400, height: 200), format: format).image { ctx in
+                UIColor.systemRed.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+            }.pngData()
+        )
+        let decoded = try #require(AnimatedImageDecoder.decode(from: pngData, maxPixelSize: 100))
+        #expect(max(decoded.size.width * decoded.scale, decoded.size.height * decoded.scale) <= 100)
+    }
+
+    @Test("Animated GIF respects maxFrames and preserves total duration")
+    func animatedGIFRespectsMaxFramesAndDuration() throws {
+        let gifData = try makeAnimatedGIF(size: CGSize(width: 32, height: 32), frameCount: 6, frameDelay: 0.1)
+        let decoded = try #require(AnimatedImageDecoder.decode(from: gifData, maxPixelSize: 64, maxFrames: 3))
+        #expect(decoded.images?.count == 3)
+        #expect(decoded.duration >= 0.58 && decoded.duration <= 0.62)
+    }
+
+    @Test("Animated GIF shrinks frame dimensions to stay within byte budget")
+    func animatedGIFRespectsByteBudget() throws {
+        let gifData = try makeAnimatedGIF(size: CGSize(width: 200, height: 200), frameCount: 4, frameDelay: 0.1)
+        let budget = 50 * 50 * 4 * 4
+        let decoded = try #require(
+            AnimatedImageDecoder.decode(
+                from: gifData,
+                maxPixelSize: 200,
+                maxFrames: 4,
+                maxTotalDecodedBytes: budget
+            )
+        )
+        #expect(decoded.images?.count == 4)
+        #expect(decoded.estimatedDecodedByteCost <= budget)
+    }
+
+    @Test("SMBImageLoader.decodeDownsampledImage returns nil on corrupt or empty data")
+    func decodeDownsampledImageRejectsInvalidData() {
+        #expect(SMBImageLoader.decodeDownsampledImage(from: Data([0xDE, 0xAD, 0xBE, 0xEF]), maxPixelSize: 128) == nil)
+        #expect(SMBImageLoader.decodeDownsampledImage(from: Data(), maxPixelSize: 128) == nil)
+    }
 }
 #endif
-
