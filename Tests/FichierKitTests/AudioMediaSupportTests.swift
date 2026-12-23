@@ -65,14 +65,14 @@ struct AudioMediaSupportTests {
         let audio = MediaSourceItem(id: "3", name: "song.flac", path: "song.flac", type: .audio)
         #if !os(tvOS)
         let document = MediaSourceItem(id: "4", name: "notes.pdf", path: "notes.pdf", type: .document)
-        let sorted = [document, audio, video, image].sorted(
-            by: MediaSourceItemSortComparator.areInOrder(sortKey: .kind, order: .ascending)
-        )
+        let sorted = [document, audio, video, image].sorted {
+            MediaSourceItemSortComparator.areInIncreasingOrder($0, $1, sortBy: .kind, order: .ascending)
+        }
         #expect(sorted.map(\.id) == ["1", "2", "3", "4"])
         #else
-        let sorted = [audio, video, image].sorted(
-            by: MediaSourceItemSortComparator.areInOrder(sortKey: .kind, order: .ascending)
-        )
+        let sorted = [audio, video, image].sorted {
+            MediaSourceItemSortComparator.areInIncreasingOrder($0, $1, sortBy: .kind, order: .ascending)
+        }
         #expect(sorted.map(\.id) == ["1", "2", "3"])
         #endif
     }
