@@ -18,6 +18,7 @@ import Wappn
 /// The delegate must be installed with a serial GCD queue (an AVFoundation API requirement).
 public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sendable {
     public static let scheme = "smbstream"
+    public static let defaultChunkSize = 256 * 1024
 
     private let client: any SMBClientProtocol
     private let share: String
@@ -33,15 +34,19 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         path: String,
         fileName: String,
         fileSize: Int64,
-        chunkSize: Int = 256 * 1024
+        chunkSize: Int = SMBAVAssetResourceLoaderDelegate.defaultChunkSize
     ) {
         self.client = client
         self.share = share
         self.path = path
         self.fileName = fileName
         self.fileSize = fileSize
-        self.chunkSize = chunkSize
+        self.chunkSize = chunkSize > 0 ? chunkSize : Self.defaultChunkSize
         super.init()
+    }
+
+    deinit {
+        taskTracker.enqueueCancelAll()
     }
 
     /// Builds a unique `smbstream://` URL. The random name avoids AVFoundation reusing cached
@@ -102,7 +107,7 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
             startOffset: range.startOffset,
             targetEnd: range.targetEnd,
             loadingRequest: loadingRequest,
-            dataRequest: dataRequest
+            delegateQueue: resourceLoader.delegateQueue
         )
         return true
     }
@@ -136,33 +141,42 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         return (startOffset, startOffset + Int64(safeLength))
     }
 
+    // AVAssetResourceLoader requires all loadingRequest callbacks/mutations on its serial GCD delegateQueue.
+    // swiftlint:disable no_legacy_dispatch_queue
     private func streamRange(
         startOffset: Int64,
         targetEnd: Int64,
         loadingRequest: AVAssetResourceLoadingRequest,
-        dataRequest: AVAssetResourceLoadingDataRequest
+        delegateQueue: DispatchQueue?
     ) {
         let tracker = self.taskTracker
-        // Identify the request by object identity so `didCancel` can find and cancel the matching task.
-        let requestID = ObjectIdentifier(loadingRequest)
+        let requestBox = SMBResourceLoadingRequestBox(loadingRequest)
         let reqLength = targetEnd - startOffset
         #if DEBUG
         let startedAt = ContinuousClock.now
-        let toEnd = dataRequest.requestsAllDataToEndOfResource
+        let toEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? false
         logi("[AVLoader] start off=\(startOffset) len=\(reqLength) toEnd=\(toEnd)")
         #endif
 
-        // Read in `chunkSize` pieces and feed each to `respond(with:)` so playback can start before
-        // the full range is read. The loop re-checks cancellation after every await; finishing a
-        // request that AVFoundation already cancelled or finished would raise an exception.
-        Task {
-            let started = await tracker.runTask(for: requestID, isCancelled: loadingRequest.isCancelled) {
+        // Read in `chunkSize` pieces and dispatch every `loadingRequest` / `dataRequest` access
+        // onto AVFoundation's serial `delegateQueue` to avoid TOCTOU races and Obj-C exceptions.
+        tracker.enqueueStart(
+            request: requestBox,
+            isCancelled: loadingRequest.isCancelled,
+            onRejected: {
+                await self.finishWithErrorIfNeeded(
+                    requestBox,
+                    on: delegateQueue,
+                    error: CancellationError()
+                )
+            },
+            operation: {
                 do {
                     guard let result = try await self.readAndForwardChunks(
                         startOffset: startOffset,
                         targetEnd: targetEnd,
-                        loadingRequest: loadingRequest,
-                        dataRequest: dataRequest
+                        requestBox: requestBox,
+                        delegateQueue: delegateQueue
                     ) else {
                         #if DEBUG
                         let d = startedAt.duration(to: .now)
@@ -178,8 +192,9 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                     logi("[AVLoader] done off=\(startOffset) read=\(result.currentOffset - startOffset) eof=\(result.reachedPrematureEOF) in \(ms)ms")
                     #endif
 
-                    self.finishLoadingRequest(
-                        loadingRequest,
+                    await self.finishLoadingRequest(
+                        requestBox,
+                        on: delegateQueue,
                         currentOffset: result.currentOffset,
                         targetEnd: targetEnd,
                         reachedPrematureEOF: result.reachedPrematureEOF
@@ -188,28 +203,23 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                     if !(error is CancellationError) {
                         logw("[AVLoader] error off=\(startOffset) len=\(reqLength): \(error.localizedDescription)")
                     }
-                    if !loadingRequest.isCancelled && !loadingRequest.isFinished {
-                        loadingRequest.finishLoading(with: error)
-                    }
+                    await self.finishWithErrorIfNeeded(requestBox, on: delegateQueue, error: error)
                 }
             }
-            if !started && !loadingRequest.isCancelled && !loadingRequest.isFinished {
-                loadingRequest.finishLoading(with: CancellationError())
-            }
-        }
+        )
     }
 
     private func readAndForwardChunks(
         startOffset: Int64,
         targetEnd: Int64,
-        loadingRequest: AVAssetResourceLoadingRequest,
-        dataRequest: AVAssetResourceLoadingDataRequest
+        requestBox: SMBResourceLoadingRequestBox,
+        delegateQueue: DispatchQueue?
     ) async throws -> (currentOffset: Int64, reachedPrematureEOF: Bool)? {
         var currentOffset = startOffset
         var reachedPrematureEOF = false
 
         while currentOffset < targetEnd {
-            if isRequestCancelled(loadingRequest) {
+            if await isRequestCancelled(requestBox, on: delegateQueue) {
                 return nil
             }
 
@@ -221,7 +231,8 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                 length: bytesToRead
             )
 
-            if isRequestCancelled(loadingRequest) {
+            if Task.isCancelled {
+                await finishWithErrorIfNeeded(requestBox, on: delegateQueue, error: CancellationError())
                 return nil
             }
             if chunk.isEmpty {
@@ -229,61 +240,118 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                 break
             }
 
-            dataRequest.respond(with: chunk)
+            let accepted = await runOnDelegateQueue(delegateQueue) {
+                guard let request = requestBox.loadingRequest,
+                      !request.isCancelled,
+                      !request.isFinished,
+                      let dataRequest = request.dataRequest else {
+                    return false
+                }
+                dataRequest.respond(with: chunk)
+                return true
+            }
+            if !accepted {
+                return nil
+            }
             currentOffset += Int64(chunk.count)
         }
 
         return (currentOffset, reachedPrematureEOF)
     }
 
-    private func isRequestCancelled(_ loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
-        guard Task.isCancelled || loadingRequest.isCancelled else { return false }
-        if !loadingRequest.isCancelled && !loadingRequest.isFinished {
-            loadingRequest.finishLoading(with: CancellationError())
+    private func isRequestCancelled(
+        _ requestBox: SMBResourceLoadingRequestBox,
+        on queue: DispatchQueue?
+    ) async -> Bool {
+        let taskCancelled = Task.isCancelled
+        let stillActive = await runOnDelegateQueue(queue) {
+            guard let request = requestBox.loadingRequest else { return false }
+            if taskCancelled || request.isCancelled {
+                if !request.isCancelled && !request.isFinished {
+                    request.finishLoading(with: CancellationError())
+                }
+                return false
+            }
+            return !request.isFinished
         }
-        return true
+        return !stillActive
+    }
+
+    private func finishWithErrorIfNeeded(
+        _ requestBox: SMBResourceLoadingRequestBox,
+        on queue: DispatchQueue?,
+        error: any Error
+    ) async {
+        _ = await runOnDelegateQueue(queue) {
+            guard let request = requestBox.loadingRequest,
+                  !request.isCancelled,
+                  !request.isFinished else {
+                return false
+            }
+            request.finishLoading(with: error)
+            return true
+        }
     }
 
     private func finishLoadingRequest(
-        _ loadingRequest: AVAssetResourceLoadingRequest,
+        _ requestBox: SMBResourceLoadingRequestBox,
+        on queue: DispatchQueue?,
         currentOffset: Int64,
         targetEnd: Int64,
         reachedPrematureEOF: Bool
-    ) {
-        guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-        if Task.isCancelled {
-            loadingRequest.finishLoading(with: CancellationError())
-        } else if currentOffset >= targetEnd {
-            loadingRequest.finishLoading()
-        } else if reachedPrematureEOF {
-            loadingRequest.finishLoading(with: NSError(
-                domain: "SMBAVAssetResourceLoaderDelegate",
-                code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF at offset \(currentOffset) of \(targetEnd)."]
-            ))
-        } else {
-            loadingRequest.finishLoading(with: NSError(
-                domain: "SMBAVAssetResourceLoaderDelegate",
-                code: -3,
-                userInfo: [NSLocalizedDescriptionKey: "Incomplete byte range read."]
-            ))
+    ) async {
+        let taskCancelled = Task.isCancelled
+        _ = await runOnDelegateQueue(queue) {
+            guard let request = requestBox.loadingRequest,
+                  !request.isCancelled,
+                  !request.isFinished else {
+                return false
+            }
+            if taskCancelled {
+                request.finishLoading(with: CancellationError())
+            } else if currentOffset >= targetEnd {
+                request.finishLoading()
+            } else if reachedPrematureEOF {
+                request.finishLoading(with: NSError(
+                    domain: "SMBAVAssetResourceLoaderDelegate",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Unexpected EOF at offset \(currentOffset) of \(targetEnd)."]
+                ))
+            } else {
+                request.finishLoading(with: NSError(
+                    domain: "SMBAVAssetResourceLoaderDelegate",
+                    code: -3,
+                    userInfo: [NSLocalizedDescriptionKey: "Incomplete byte range read."]
+                ))
+            }
+            return true
         }
     }
+
+    private func runOnDelegateQueue(
+        _ queue: DispatchQueue?,
+        _ work: @escaping @Sendable () -> Bool
+    ) async -> Bool {
+        guard let queue else {
+            return work()
+        }
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+    // swiftlint:enable no_legacy_dispatch_queue
 
     /// Called when AVFoundation abandons a request (seek, teardown). Cancels the matching SMB read task.
     public func resourceLoader(
         _ resourceLoader: AVAssetResourceLoader,
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
-        let requestID = ObjectIdentifier(loadingRequest)
-        Task { [taskTracker] in
-            await taskTracker.cancelTask(for: requestID)
-        }
+        taskTracker.enqueueCancel(request: SMBResourceLoadingRequestBox(loadingRequest))
     }
 
     public nonisolated func cancelAll() {
-        Task { [taskTracker] in
-            await taskTracker.cancelAll()
-        }
+        taskTracker.enqueueCancelAll()
     }
 }
