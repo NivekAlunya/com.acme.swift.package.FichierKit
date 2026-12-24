@@ -310,4 +310,95 @@ struct AMSMB2ClientDownloadTests {
         #expect(!FileManager.default.fileExists(atPath: failURL.path))
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["fresh.mov"])
     }
+
+    @Test("readFileData and readMediaRange abort immediately from a foreign thread on task cancellation")
+    func testReadCancellationOnForeignThreadAbortsWithoutRetry() async {
+        let (startedStream, startedCont) = AsyncStream.makeStream(of: Void.self)
+        let (releaseStream, releaseCont) = AsyncStream.makeStream(of: Void.self)
+        let (callbackResultStream, callbackResultCont) = AsyncStream.makeStream(of: Bool.self)
+
+        let session = MockSMB2Session(
+            onReadContents: { _, _, _, progress in
+                startedCont.yield()
+                for await _ in releaseStream { break }
+                // Simulate libsmb2 invoking progress on a non-Swift-Task OS thread.
+                let shouldContinue = await withCheckedContinuation { cont in
+                    Thread.detachNewThread {
+                        cont.resume(returning: progress?(16, 1024) ?? true)
+                    }
+                }
+                callbackResultCont.yield(shouldContinue)
+                callbackResultCont.finish()
+                throw POSIXError(.EIO)
+            }
+        )
+        let client = AMSMB2Client(server: Self.testServer, password: "secret") { _, _ in session }
+        let readTask = Task {
+            try await client.readFileData(share: "Media", path: "big.bin", maxBytes: nil)
+        }
+        for await _ in startedStream { break }
+        readTask.cancel()
+        releaseCont.yield()
+        releaseCont.finish()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await readTask.value
+        }
+        var observedShouldContinue = true
+        for await value in callbackResultStream {
+            observedShouldContinue = value
+        }
+        #expect(!observedShouldContinue)
+        #expect(await session.readAttempts == 1)
+    }
+
+    @Test("downloadFile aborts immediately from a foreign thread on task cancellation without retrying")
+    func testDownloadCancellationOnForeignThreadAbortsWithoutRetry() async throws {
+        let dir = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let destinationURL = dir.appendingPathComponent("foreign_cancel.mp4")
+        let originalData = Data("Keep Original".utf8)
+        try originalData.write(to: destinationURL)
+
+        let (startedStream, startedCont) = AsyncStream.makeStream(of: Void.self)
+        let (releaseStream, releaseCont) = AsyncStream.makeStream(of: Void.self)
+        let (callbackResultStream, callbackResultCont) = AsyncStream.makeStream(of: Bool.self)
+
+        let session = MockSMB2Session(
+            onDownload: { _, _, tempURL, progress in
+                try Data("partial".utf8).write(to: tempURL)
+                startedCont.yield()
+                for await _ in releaseStream { break }
+                let shouldContinue = await withCheckedContinuation { cont in
+                    Thread.detachNewThread {
+                        cont.resume(returning: progress?(16, 1024) ?? true)
+                    }
+                }
+                callbackResultCont.yield(shouldContinue)
+                callbackResultCont.finish()
+                throw POSIXError(.EIO)
+            }
+        )
+        let client = AMSMB2Client(server: Self.testServer, password: "secret") { _, _ in session }
+        let downloadTask = Task {
+            try await client.downloadFile(share: "Media", path: "foreign_cancel.mp4", to: destinationURL)
+        }
+        for await _ in startedStream { break }
+        downloadTask.cancel()
+        releaseCont.yield()
+        releaseCont.finish()
+
+        await #expect(throws: CancellationError.self) {
+            try await downloadTask.value
+        }
+        var observedShouldContinue = true
+        for await value in callbackResultStream {
+            observedShouldContinue = value
+        }
+        #expect(!observedShouldContinue)
+        #expect(await session.downloadAttempts.count == 1)
+        #expect(try Data(contentsOf: destinationURL) == originalData)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["foreign_cancel.mp4"])
+    }
 }

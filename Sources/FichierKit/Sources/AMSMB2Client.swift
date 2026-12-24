@@ -6,7 +6,6 @@
 
 import Foundation
 import AMSMB2
-import Synchronization
 import Wappn
 
 /// Actor-isolated SMB2/3 network client powered by `AMSMB2`, serializing all `libsmb2` operations safely.
@@ -366,18 +365,8 @@ public actor AMSMB2Client: SMBClientProtocol {
         let normalizedPath = Self.normalizeRelativePath(path)
         return try await withRetry(maxAttempts: 4, share: share, backoffMultiplier: 1.5) { _, forceReconnect in
             let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
-            try Task.checkCancellation()
-
-            if let maxBytes, maxBytes > 0 {
-                let range: Range<Int64> = 0..<maxBytes
-                return try await mgr.readContents(atPath: normalizedPath, range: range) { _, _ in
-                    !Task.isCancelled
-                }
-            } else {
-                return try await mgr.readContents(atPath: normalizedPath, range: nil) { _, _ in
-                    !Task.isCancelled
-                }
-            }
+            let range: Range<Int64>? = (maxBytes.flatMap { $0 > 0 ? (0..<$0) : nil })
+            return try await readContentsWithCancellation(manager: mgr, path: normalizedPath, range: range)
         }
     }
 
@@ -385,13 +374,36 @@ public actor AMSMB2Client: SMBClientProtocol {
         let normalizedPath = Self.normalizeRelativePath(path)
         return try await withRetry(maxAttempts: 3, share: share, backoffMultiplier: 1.0) { _, forceReconnect in
             let mgr = try await ensureConnected(to: share, forceReconnect: forceReconnect)
-            try Task.checkCancellation()
+            let range: Range<Int64> = offset..<(offset + Int64(length))
+            return try await readContentsWithCancellation(manager: mgr, path: normalizedPath, range: range)
+        }
+    }
 
-            let end = offset + Int64(length)
-            let range: Range<Int64> = offset..<end
-            return try await mgr.readContents(atPath: normalizedPath, range: range) { _, _ in
-                !Task.isCancelled
+    private func readContentsWithCancellation(
+        manager mgr: any SMB2SessionProtocol,
+        path: String,
+        range: Range<Int64>?
+    ) async throws -> Data {
+        let cancellation = AtomicCancellationFlag()
+        try Task.checkCancellation()
+        do {
+            let data = try await withTaskCancellationHandler {
+                try await mgr.readContents(atPath: path, range: range) { _, _ in
+                    // libsmb2 invokes progress outside any Swift Task context; read the lock-free flag.
+                    !cancellation.isCancelled
+                }
+            } onCancel: {
+                cancellation.cancel()
             }
+            if cancellation.isCancelled {
+                throw CancellationError()
+            }
+            return data
+        } catch {
+            if cancellation.isCancelled {
+                throw CancellationError()
+            }
+            throw error
         }
     }
 
@@ -441,33 +453,36 @@ public actor AMSMB2Client: SMBClientProtocol {
             }
         }
 
-        // libsmb2 invokes the progress closure on its own thread and surfaces an abort only as a
-        // generic error. This flag records that *we* requested the abort so it can be reported as
-        // `CancellationError` instead of a retryable network failure. `Mutex` guards cross-thread access.
-        let cancelledByProgress = Mutex(false)
+        // libsmb2 invokes the progress closure on its own thread (no Swift Task context) and surfaces
+        // an abort only as a generic error. This lock-free flag records cancellation from either `onCancel`
+        // or the caller's progress closure so aborts map to `CancellationError` without retrying.
+        let cancellation = AtomicCancellationFlag()
         let mgr = try await ensureConnected(to: attempt.share, forceReconnect: attempt.forceReconnect)
         try Task.checkCancellation()
 
         do {
-            try await mgr.downloadItem(atPath: attempt.normalizedPath, to: attempt.tempURL) { bytes, total in
-                if Task.isCancelled {
-                    cancelledByProgress.withLock { $0 = true }
-                    return false
+            try await withTaskCancellationHandler {
+                try await mgr.downloadItem(atPath: attempt.normalizedPath, to: attempt.tempURL) { bytes, total in
+                    if cancellation.isCancelled {
+                        return false
+                    }
+                    let shouldContinue = progress?(bytes, total) ?? true
+                    if !shouldContinue {
+                        cancellation.cancel()
+                    }
+                    return shouldContinue
                 }
-                let shouldContinue = progress?(bytes, total) ?? true
-                if !shouldContinue {
-                    cancelledByProgress.withLock { $0 = true }
-                }
-                return shouldContinue
+            } onCancel: {
+                cancellation.cancel()
             }
         } catch {
-            if Task.isCancelled || cancelledByProgress.withLock({ $0 }) {
+            if Task.isCancelled || cancellation.isCancelled {
                 throw CancellationError()
             }
             throw error
         }
 
-        if Task.isCancelled || cancelledByProgress.withLock({ $0 }) {
+        if Task.isCancelled || cancellation.isCancelled {
             throw CancellationError()
         }
 
