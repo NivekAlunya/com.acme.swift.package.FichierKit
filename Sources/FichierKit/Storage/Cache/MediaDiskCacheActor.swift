@@ -80,14 +80,6 @@ public actor MediaDiskCacheActor {
         }
     }
     
-    /// Concurrently checks existence of multiple target URLs, filtering down to items present on disk.
-    ///
-    /// - Parameter urls: Candidate file URLs to test.
-    /// - Returns: Sub-collection of file URLs that currently exist.
-    public func filterExistingFiles(among urls: [URL]) -> [URL] {
-        urls.filter { fileManager.fileExists(atPath: $0.path) }
-    }
-    
     /// Safely deletes files at target URLs without throwing on missing items.
     ///
     /// - Parameter urls: Files to permanently purge.
@@ -103,58 +95,19 @@ public actor MediaDiskCacheActor {
         }
     }
     
-    /// Removes a directory and all of its contents, recreating an empty replacement directory in its place.
-    ///
-    /// - Parameter directoryURL: Target folder to wipe.
-    public func wipeAndRecreateDirectory(at directoryURL: URL) {
-        do {
-            if fileManager.fileExists(atPath: directoryURL.path) {
-                try fileManager.removeItem(at: directoryURL)
-            }
-            try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-            logi("Purged cache directory: \(directoryURL.lastPathComponent)")
-        } catch {
-            loge("Failed to wipe cache directory: \(error.localizedDescription)")
-        }
-    }
-    
-    /// Computes the aggregate byte size of all files residing directly or recursively within a directory.
-    ///
-    /// - Parameter directoryURL: Root folder to calculate.
-    /// - Returns: Total size in bytes.
-    public func calculateDirectorySize(at directoryURL: URL) -> Int64 {
-        guard let enumerator = fileManager.enumerator(
-            at: directoryURL,
-            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return 0 }
-        
-        var totalSize: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  let size = values.fileSize else { continue }
-            totalSize += Int64(size)
-        }
-        return totalSize
-    }
-    
-    /// Synchronously calculates the aggregate file size across the provided directories.
+    /// Calculates the aggregate size of regular, non-hidden files across the provided directories
+    /// (the same file set considered by eviction).
     ///
     /// - Parameter directories: Target cache directories.
     /// - Returns: Total size in bytes.
     public func calculateTotalSize(in directories: [URL]) -> Int64 {
-        var total: Int64 = 0
-        for dir in directories {
-            if let enumerator = fileManager.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
-                for case let fileURL as URL in enumerator {
-                    if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                        total += Int64(size)
-                    }
-                }
-            }
-        }
-        return total
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey]
+        return directories
+            .compactMap { fileManager.enumerator(at: $0, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) }
+            .flatMap { $0.compactMap { $0 as? URL } }
+            .compactMap { try? $0.resourceValues(forKeys: keys) }
+            .filter { $0.isRegularFile == true }
+            .reduce(into: Int64(0)) { total, values in total += Int64(values.fileSize ?? 0) }
     }
     
     /// Evicts oldest modified files (FIFO) within a directory until total size falls below `limitBytes`.
@@ -169,74 +122,57 @@ public actor MediaDiskCacheActor {
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return }
-        
+
         let now = Date()
         var files: [(url: URL, size: Int64, date: Date)] = []
         var totalSize: Int64 = 0
-        
+
         for case let fileURL as URL in enumerator {
             guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
                   let size = values.fileSize else { continue }
             let fileSize = Int64(size)
             let date = values.contentModificationDate ?? Date.distantPast
             if fileURL.pathExtension == "part" {
-                if !protectedURLs.contains(fileURL), now.timeIntervalSince(date) > 3600 {
-                    do {
-                        try fileManager.removeItem(at: fileURL)
-                    } catch {
-                        logd("Failed to remove stale part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
-                    }
-                }
+                removeStalePartFile(at: fileURL, modified: date, now: now, protectedURLs: protectedURLs)
                 continue
             }
             totalSize += fileSize
             files.append((url: fileURL, size: fileSize, date: date))
         }
-        
+
         guard totalSize > limitBytes else { return }
-        
+        evictOldestFiles(files, totalSize: totalSize, limitBytes: limitBytes, keeping: protectedURLs)
+    }
+
+    private func removeStalePartFile(at fileURL: URL, modified date: Date, now: Date, protectedURLs: Set<URL>) {
+        guard !Self.isProtected(fileURL, in: protectedURLs), now.timeIntervalSince(date) > 3600 else { return }
+        do {
+            try fileManager.removeItem(at: fileURL)
+        } catch {
+            logd("Failed to remove stale part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    private func evictOldestFiles(
+        _ files: [(url: URL, size: Int64, date: Date)],
+        totalSize: Int64,
+        limitBytes: Int64,
+        keeping protectedURLs: Set<URL>
+    ) {
+        var remainingSize = totalSize
         // Sort oldest first (FIFO eviction)
-        files.sort { $0.date < $1.date }
-        
-        for file in files {
-            if totalSize <= limitBytes { break }
-            if protectedURLs.contains(file.url) { continue }
+        for file in files.sorted(by: { $0.date < $1.date }) {
+            if remainingSize <= limitBytes { break }
+            if Self.isProtected(file.url, in: protectedURLs) { continue }
             do {
                 try fileManager.removeItem(at: file.url)
-                totalSize -= file.size
+                remainingSize -= file.size
             } catch {
                 logd("Failed to evict file \(file.url.lastPathComponent): \(error.localizedDescription)")
             }
         }
     }
     
-    /// Removes orphaned partial download files (`.part`) older than the given duration.
-    ///
-    /// - Parameters:
-    ///   - directories: The directories to inspect for stale `.part` files.
-    ///   - seconds: Age threshold in seconds.
-    public func cleanOrphanedPartFiles(in directories: [URL], olderThan seconds: TimeInterval = 3600) {
-        let now = Date()
-        for dir in directories {
-            guard let enumerator = fileManager.enumerator(
-                at: dir,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-            
-            for case let fileURL as URL in enumerator where fileURL.pathExtension == "part" {
-                if let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                   now.timeIntervalSince(modDate) > seconds {
-                    do {
-                        try fileManager.removeItem(at: fileURL)
-                    } catch {
-                        logd("Failed to remove stale part file \(fileURL.lastPathComponent): \(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-    }
-
     /// Removes legacy files matching `fileExtension` (case-insensitive) inside `directory`.
     public func removeFiles(in directory: URL, withExtension fileExtension: String) {
         let targetExt = fileExtension.lowercased()
@@ -277,7 +213,7 @@ public actor MediaDiskCacheActor {
                 }
             } else {
                 if let enumerator = fileManager.enumerator(at: dir, includingPropertiesForKeys: nil) {
-                    for case let fileURL as URL in enumerator where !protecting(fileURL, in: protectedURLs) {
+                    for case let fileURL as URL in enumerator where !Self.isProtected(fileURL, in: protectedURLs) {
                         do {
                             try fileManager.removeItem(at: fileURL)
                         } catch {
@@ -293,59 +229,12 @@ public actor MediaDiskCacheActor {
             }
         }
     }
-    
-    private func protecting(_ url: URL, in protectedURLs: Set<URL>) -> Bool {
-        protectedURLs.contains(url)
-    }
-    
-    /// Performs an LRU eviction pass over a cache directory, pruning oldest files until storage drops below target capacity.
-    ///
-    /// - Parameters:
-    ///   - directoryURL: The directory to prune.
-    ///   - maxSizeBytes: Target high-water ceiling in bytes.
-    ///   - protectedURLs: Active file URLs currently locked against eviction.
-    public func pruneDirectory(at directoryURL: URL, maxSizeBytes: Int64, protectedURLs: Set<URL> = []) {
-        guard let enumerator = fileManager.enumerator(
-            at: directoryURL,
-            includingPropertiesForKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-        
-        struct FileEntry {
-            let url: URL
-            let size: Int64
-            let date: Date
-        }
-        
-        var entries: [FileEntry] = []
-        var totalSize: Int64 = 0
-        
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  let size = values.fileSize else { continue }
-            
-            let date = values.contentAccessDate ?? values.contentModificationDate ?? .distantPast
-            entries.append(FileEntry(url: fileURL, size: Int64(size), date: date))
-            totalSize += Int64(size)
-        }
-        
-        guard totalSize > maxSizeBytes else { return }
-        
-        // Sort oldest first (LRU eviction order)
-        entries.sort { $0.date < $1.date }
-        
-        for entry in entries {
-            guard totalSize > maxSizeBytes else { break }
-            guard !protectedURLs.contains(entry.url) else { continue }
-            
-            do {
-                try fileManager.removeItem(at: entry.url)
-                totalSize -= entry.size
-                logd("Evicted LRU cache file: \(entry.url.lastPathComponent) (\(entry.size) bytes)")
-            } catch {
-                loge("Failed to evict LRU file \(entry.url.lastPathComponent): \(error.localizedDescription)")
-            }
-        }
+
+    /// Compares URLs after resolving symlinks so `/var/...` and `/private/var/...` spellings of the same file match.
+    private static func isProtected(_ url: URL, in protectedURLs: Set<URL>) -> Bool {
+        guard !protectedURLs.isEmpty else { return false }
+        if protectedURLs.contains(url) { return true }
+        let resolved = url.resolvingSymlinksInPath()
+        return protectedURLs.contains { $0.resolvingSymlinksInPath() == resolved }
     }
 }

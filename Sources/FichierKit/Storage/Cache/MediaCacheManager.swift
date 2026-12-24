@@ -127,13 +127,7 @@ nonisolated public final class MediaCacheManager: Sendable {
     ///   - connectionID: Connection identifier scoping multi-server configurations.
     /// - Returns: A 64-character lowercase hexadecimal hash string.
     public func cacheKey(for shareName: String, path: String, dimension: CGFloat = MediaCacheManager.standardThumbnailDimension, connectionID: String = "") -> String {
-        let raw: String
-        if connectionID.isEmpty {
-            raw = "\(shareName)::\(path)_\(Int(dimension))"
-        } else {
-            raw = "\(connectionID)|\(shareName)::\(path)_\(Int(dimension))"
-        }
-        return Self.sha256Hex(raw)
+        Self.sha256Hex("\(Self.scopePrefix(connectionID))\(shareName)::\(path)_\(Int(dimension))")
     }
     
     /// Computes a SHA-256 hash key for a video file cache location.
@@ -144,13 +138,12 @@ nonisolated public final class MediaCacheManager: Sendable {
     ///   - connectionID: Scoped connection ID.
     /// - Returns: A 64-character hexadecimal hash string.
     public func videoKey(for shareName: String, path: String, connectionID: String = "") -> String {
-        let raw: String
-        if connectionID.isEmpty {
-            raw = "\(shareName)::\(path)"
-        } else {
-            raw = "\(connectionID)|\(shareName)::\(path)"
-        }
-        return Self.sha256Hex(raw)
+        Self.sha256Hex("\(Self.scopePrefix(connectionID))\(shareName)::\(path)")
+    }
+
+    /// Returns `"<connectionID>|"` for scoped connections, or an empty prefix for legacy unscoped keys.
+    private static func scopePrefix(_ connectionID: String) -> String {
+        connectionID.isEmpty ? "" : "\(connectionID)|"
     }
     
     /// Computes a path-independent SHA-256 cache key from file metadata (`name`, `size`, `modifiedDate`)
@@ -171,8 +164,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         #else
         videoTag = isVideo ? "_vid" : ""
         #endif
-        let raw = "\(connectionID)|\(shareName)::\(name)|\(size)|\(modifiedSeconds)\(videoTag)_\(Int(dimension))"
-        return Self.sha256Hex(raw)
+        return Self.sha256Hex("\(connectionID)|\(shareName)::\(name)|\(size)|\(modifiedSeconds)\(videoTag)_\(Int(dimension))")
     }
 
     /// Resolves the canonical thumbnail cache key for a path-based item.
@@ -217,18 +209,18 @@ nonisolated public final class MediaCacheManager: Sendable {
     }
 
     /// Resolves the on-disk `.heic` URL for a path-based thumbnail key.
-    public func thumbnailURLs(
+    public func thumbnailFileURL(
         for shareName: String,
         path: String,
         dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         connectionID: String = ""
-    ) -> [URL] {
+    ) -> URL {
         let key = thumbnailKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID)
-        return [thumbnailURL(for: key)]
+        return thumbnailURL(for: key)
     }
 
     /// Resolves the on-disk `.heic` URL for a thumbnail using its metadata fingerprint when available.
-    public func thumbnailURLs(
+    public func thumbnailFileURL(
         for shareName: String,
         path: String,
         name: String,
@@ -237,7 +229,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         isVideo: Bool = false,
         dimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         connectionID: String = ""
-    ) -> [URL] {
+    ) -> URL {
         let key = thumbnailKey(
             for: shareName,
             path: path,
@@ -248,7 +240,7 @@ nonisolated public final class MediaCacheManager: Sendable {
             dimension: dimension,
             connectionID: connectionID
         )
-        return [thumbnailURL(for: key)]
+        return thumbnailURL(for: key)
     }
 
     /// Returns the on-disk `.heic` thumbnail URL for `key`.
@@ -404,18 +396,6 @@ nonisolated public final class MediaCacheManager: Sendable {
         return videosDirectory.appendingPathComponent("\(key).\(safeExt)")
     }
     
-    /// Asynchronously migrates legacy unscoped video caches to the scoped canonical path.
-    public func migrateLegacyVideoIfNeeded(shareName: String, path: String, filename: String, connectionID: String = "") async {
-        guard !connectionID.isEmpty else { return }
-        let canonicalURL = localVideoURL(shareName: shareName, path: path, filename: filename, connectionID: connectionID)
-        guard !fileManager.fileExists(atPath: canonicalURL.path) else { return }
-        let ext = (filename as NSString).pathExtension.lowercased()
-        let safeExt = ext.isEmpty ? "mp4" : ext
-        let legacyKey = videoKey(for: shareName, path: path, connectionID: "")
-        let legacyURL = videosDirectory.appendingPathComponent("\(legacyKey).\(safeExt)")
-        await diskActor.migrateFile(from: legacyURL, to: canonicalURL)
-    }
-    
     /// Checks whether a full video file is currently cached and complete on local disk.
     public func hasCachedVideo(shareName: String, path: String, filename: String, connectionID: String = "") -> Bool {
         let url = localVideoURL(shareName: shareName, path: path, filename: filename, connectionID: connectionID)
@@ -488,9 +468,7 @@ nonisolated public final class MediaCacheManager: Sendable {
     ///   - maxDimension: Maximum thumbnail pixel size.
     /// - Returns: A rendered `UIImage` cover image, or `nil` on failure.
     public func generatePDFThumbnail(from url: URL, maxDimension: CGFloat = standardThumbnailDimension) -> UIImage? {
-        guard let doc = PDFDocument(url: url), let page = doc.page(at: 0) else { return nil }
-        let size = CGSize(width: maxDimension, height: maxDimension)
-        return page.thumbnail(of: size, for: .mediaBox)
+        PDFDocument(url: url).flatMap { renderFirstPage(of: $0, maxDimension: maxDimension) }
     }
     
     /// Renders the first page of an active parsed `PDFDocument` instance into a thumbnail.
@@ -500,9 +478,12 @@ nonisolated public final class MediaCacheManager: Sendable {
     ///   - maxDimension: Maximum thumbnail pixel size.
     /// - Returns: A rendered `UIImage` cover image, or `nil` on failure.
     public func generatePDFThumbnail(from doc: PDFDocument, maxDimension: CGFloat = standardThumbnailDimension) -> UIImage? {
+        renderFirstPage(of: doc, maxDimension: maxDimension)
+    }
+
+    private func renderFirstPage(of doc: PDFDocument, maxDimension: CGFloat) -> UIImage? {
         guard let page = doc.page(at: 0) else { return nil }
-        let size = CGSize(width: maxDimension, height: maxDimension)
-        return page.thumbnail(of: size, for: .mediaBox)
+        return page.thumbnail(of: CGSize(width: maxDimension, height: maxDimension), for: .mediaBox)
     }
     
     /// Renders a PDF cover thumbnail from an in-memory byte buffer.
@@ -527,9 +508,7 @@ nonisolated public final class MediaCacheManager: Sendable {
                 // Fall back to in-memory decoding if temporary write fails
             }
         }
-        guard let doc = PDFDocument(data: data), let page = doc.page(at: 0) else { return nil }
-        let size = CGSize(width: maxDimension, height: maxDimension)
-        return page.thumbnail(of: size, for: .mediaBox)
+        return PDFDocument(data: data).flatMap { renderFirstPage(of: $0, maxDimension: maxDimension) }
     }
     #elseif canImport(UIKit)
     public func generatePDFThumbnail(from url: URL, maxDimension: CGFloat = standardThumbnailDimension) -> UIImage? {
