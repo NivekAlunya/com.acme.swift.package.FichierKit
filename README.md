@@ -71,7 +71,7 @@ flowchart LR
 ## 🏗️ Architecture & Code Organization
 
 The package adheres to two strict structural principles:
-1. **One Definition (`class`, `struct`, `enum`, `actor`, `protocol`) = One File**: **179 Swift files** (**137** library source files across `Diagnostics`, `Logging`, `Models`, `Navigation`, `Protocols`, `Sources`, `Storage`, and `Theme` + **42** test, mock, and fixture files under `Tests/FichierKitTests/`).
+1. **One Definition (`class`, `struct`, `enum`, `actor`, `protocol`) = One File**: **188 Swift files** (**142** library source files across `Diagnostics`, `Logging`, `Models`, `Navigation`, `Protocols`, `Sources`, `Storage`, and `Theme` + **46** test, mock, and fixture files under `Tests/FichierKitTests/`).
 2. **Pure Swift Concurrency**: Built on `Swift 6` strict concurrency (`actor`, `@MainActor`, `Sendable`, `async/await`, structured `TaskGroup`) with minimal `Sendable` isolation bridges where Apple's C/Obj-C APIs require dispatch queues (`NWBrowser`, `NWConnection`, `AVAssetResourceLoader`).
 
 ### Directory Structure
@@ -86,15 +86,26 @@ com.acme.swift.package.FichierKit/
 │   └── FichierKit/
 │       ├── Diagnostics/                           # 2 crash reporting & store files
 │       ├── Logging/                               # 1 structured logging utility (FichierKitLog)
-│       ├── Models/                                # 40 Sendable domain & state models
+│       ├── Models/                                # 42 Sendable domain, state & sorting models
 │       ├── Navigation/                            # 2 cross-platform NavigationRouter & breadcrumb types
 │       ├── Protocols/                             # 14 Sendable service, cache, & engine abstractions
-│       ├── Sources/                               # 25 media backends (Photos, Shares, LocalFolder), networking & player engines
-│       ├── Storage/                               # 44 persistence stores, caches, resource loaders & thumbnailers
+│       ├── Storage/                               # 72 files, grouped into scoped subfolders:
+│       │   ├── Cache/                             #   7  disk cache manager (thumbnails, videos, documents), disk actor, memory cache, prefetch
+│       │   ├── Concurrency/                       #   2  AtomicCancellationFlag (cancellation bridge for libsmb2/PhotoKit callbacks), progress throttler
+│       │   ├── Credentials/                       #   4  SMBPasswordStore (Keychain) + backend protocol for isolated tests
+│       │   ├── Images/                            #   2  animated image decoder, UIImage memory cost
+│       │   ├── LocalFolder/                       #   2  local folder media source & file operations
+│       │   ├── MediaDetail/                       #   5  duration / resolution / page-count store, disk persistence, task de-duplication, EXIF
+│       │   ├── Photos/                            #   6  PhotoKit media source, thumbnail, full-image & video loaders, library saver
+│       │   ├── Playback/                          #  10  VideoPlaybackStore, AVFoundation & VLCKit player engines, PiP adapters
+│       │   ├── Preferences/                       #   7  UserDefaults stores (layout, sort, slideshow, SMB servers), favorites, locations
+│       │   ├── SMB/                               #  18  AMSMB2 client, discovery, validator, Shares source, image loader, resource loader, HTTP range parser
+│       │   ├── VideoThumbnails/                   #   8  SMB (AVFoundation) & VLC video thumbnail pipelines + limiter
+│       │   └── DefaultMediaSourceResolver.swift   #  resolves sourceID to SMB, Photos, or LocalFolder media sources
 │       └── Theme/                                 # 9 cross-platform theme palette & appearance mode types
 │
 └── Tests/
-    └── FichierKitTests/                           # 42 Swift Testing files (193 @Test cases) + Mocks/ & fixtures
+    └── FichierKitTests/                           # 46 Swift Testing files (218 @Test cases) + Mocks/ & fixtures
 ```
 
 ### Concurrency Architecture
