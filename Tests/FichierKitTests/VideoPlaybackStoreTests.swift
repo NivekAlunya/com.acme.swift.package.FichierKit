@@ -226,4 +226,24 @@ struct VideoPlaybackStoreTests {
         let reloaded = VideoPlaybackStore(userDefaults: ctx.defaults)
         #expect(reloaded.preferredEngine(for: "primary-id") == nil)
     }
+
+    @Test("Continuous savePosition ticks flush within persistDelay without starvation")
+    @MainActor
+    func testContinuousTicksDoNotStarvePersistence() async throws {
+        let suiteName = "VideoPlaybackStoreTests_\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = VideoPlaybackStore(userDefaults: defaults, persistDelay: .milliseconds(60))
+        // Tick every 15ms for ~120ms (> persistDelay): a resetting debounce would never write.
+        for tick in 1...8 {
+            store.savePosition(Double(tick * 5), duration: 300.0, for: "stream-item")
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+
+        let reloaded = VideoPlaybackStore(userDefaults: defaults)
+        let persistedPos = reloaded.position(for: "stream-item")
+        #expect(persistedPos != nil)
+        #expect((persistedPos ?? 0) >= 5.0)
+    }
 }

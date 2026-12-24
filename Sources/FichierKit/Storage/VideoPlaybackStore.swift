@@ -31,6 +31,12 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     /// Debounced asynchronous task handle scheduling writes to persistent storage.
     @ObservationIgnored private var persistTask: Task<Void, Never>?
 
+    /// Indicates whether records or `liveRecords` have unflushed mutations since the last write.
+    @ObservationIgnored private var hasPendingPersist = false
+
+    /// Maximum wait interval before dirty playback positions are written during continuous ticks.
+    private let persistDelay: Duration
+
     /// Storage key in `UserDefaults` storing v2 encoded records.
     private let storageKey = "SMBVideoPlaybackRecords_v2"
 
@@ -53,9 +59,12 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
 
     /// Initializes the store and performs startup data sanitation and legacy v1 migration.
     ///
-    /// - Parameter userDefaults: Target `UserDefaults` suite for persistence. Defaults to `.standard`.
-    public init(userDefaults: UserDefaults = .standard) {
+    /// - Parameters:
+    ///   - userDefaults: Target `UserDefaults` suite for persistence. Defaults to `.standard`.
+    ///   - persistDelay: Maximum coalesce window before flushing dirty playback ticks. Defaults to 5 seconds.
+    public init(userDefaults: UserDefaults = .standard, persistDelay: Duration = .seconds(5)) {
         self.userDefaults = userDefaults
+        self.persistDelay = persistDelay
         loadRecordsFromStorage()
         loadPreferredEnginesFromStorage()
     }
@@ -202,6 +211,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
             if Self.bucket(of: records[id]) != Self.bucket(of: updated) {
                 records[id] = updated
             }
+            hasPendingPersist = true
             schedulePersist()
         }
     }
@@ -224,6 +234,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         }
         liveRecords.removeValue(forKey: id)
         records[id] = VideoPlaybackRecord(position: pos, duration: finalDuration, isFinished: true)
+        hasPendingPersist = true
         flush()
     }
 
@@ -241,6 +252,7 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
             if records.removeValue(forKey: fallbackKey) != nil { changed = true }
         }
         if changed {
+            hasPendingPersist = true
             flush()
         }
     }
@@ -287,14 +299,17 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         persistPreferredEngines()
     }
 
-    /// Merges unobserved in-memory positions into the observed dictionary and immediately flushes all records to disk.
+    /// Merges unobserved in-memory positions into the observed dictionary and immediately flushes dirty records to disk.
     public func flush() {
         persistTask?.cancel()
         persistTask = nil
-        if !liveRecords.isEmpty {
+        let hadLiveUpdates = !liveRecords.isEmpty
+        if hadLiveUpdates {
             records.merge(liveRecords) { _, live in live }
             liveRecords.removeAll()
         }
+        guard hasPendingPersist || hadLiveUpdates else { return }
+        hasPendingPersist = false
         persist()
     }
 
@@ -336,10 +351,12 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         return record.isFinished ? 100 : Int(record.progress * 20)
     }
 
+    /// Schedules a non-starving coalesced write so continuous playback flushes at least once per `persistDelay`.
     private func schedulePersist() {
-        persistTask?.cancel()
+        guard persistTask == nil else { return }
+        let delay = persistDelay
         persistTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.flush()
         }

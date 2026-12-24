@@ -69,14 +69,23 @@ public final class MediaDetailStore {
     /// Keys that failed or timed out during this session so folder re-entries don't repeatedly re-probe them.
     private var failedKeys: Set<String> = []
 
+    /// Coalesces dictionary snapshots on `@MainActor` during rapid scroll registration bursts.
+    private var pendingDiskSaveTask: Task<Void, Never>?
+
+    /// Tracks whether `persistedDetails` has unflushed modifications.
+    private var hasPendingDiskSave = false
+
+    /// Maximum coalesce window before flushing dirty detail updates to disk.
+    private let persistDelay: Duration
     /// Indicates whether active video playback is running, pausing new remote SMB detail probes.
     public private(set) var isPlaybackActive: Bool = false
 
     /// Cancels the currently active remote SMB probe when playback starts.
     private var activeSMBProbeCancel: (@Sendable () -> Void)?
 
-    public init(diskFileURL: URL? = nil) {
+    public init(diskFileURL: URL? = nil, persistDelay: Duration = .milliseconds(800)) {
         self.diskStore = MediaDetailDiskStore(fileURL: diskFileURL)
+        self.persistDelay = persistDelay
         let loaded = MediaDetailDiskStore.loadSnapshot(from: diskFileURL)
         self.persistedDetails = loaded
         self.persistedKeyOrder = Array(loaded.keys)
@@ -187,8 +196,54 @@ public final class MediaDetailStore {
         }
     }
 
+    /// Registers a resolved media detail descriptor in memory and persists it to disk with bounded FIFO eviction.
+    public func registerAndPersistDetail(_ detail: String, for item: MediaSourceItem) {
+        guard !detail.isEmpty else { return }
+        let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
+        registerDetail(detail, for: item.id)
+        failedKeys.remove(diskKey)
+
+        if persistedDetails[diskKey] == detail {
+            return
+        }
+        if persistedDetails[diskKey] == nil {
+            persistedKeyOrder.append(diskKey)
+        }
+        persistedDetails[diskKey] = detail
+        while persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries,
+              let evictedKey = persistedKeyOrder.first {
+            persistedKeyOrder.removeFirst()
+            persistedDetails.removeValue(forKey: evictedKey)
+        }
+        hasPendingDiskSave = true
+        schedulePersistedSnapshotSave()
+    }
+
+    private func schedulePersistedSnapshotSave() {
+        guard pendingDiskSaveTask == nil else { return }
+        let delay = persistDelay
+        pendingDiskSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            await self.flush()
+        }
+    }
+
+    /// Immediately persists any pending detail snapshot to disk (no-op if clean).
+    public func flush() async {
+        pendingDiskSaveTask?.cancel()
+        pendingDiskSaveTask = nil
+        guard hasPendingDiskSave else { return }
+        hasPendingDiskSave = false
+        let snapshot = persistedDetails
+        await diskStore.writeNow(snapshot)
+    }
+
     /// Clears all cached media detail records from memory and disk.
     public func clearCache() {
+        pendingDiskSaveTask?.cancel()
+        pendingDiskSaveTask = nil
+        hasPendingDiskSave = false
         cache.removeAllObjects()
         parsedResolutionCache.removeAllObjects()
         parsedDurationCache.removeAllObjects()
@@ -237,19 +292,7 @@ public final class MediaDetailStore {
         await coordinator.finish(for: itemID)
 
         if let result, !result.isEmpty {
-            registerDetail(result, for: itemID)
-            persistedDetails[diskKey] = result
-            persistedKeyOrder.removeAll { $0 == diskKey }
-            persistedKeyOrder.append(diskKey)
-            while persistedDetails.count > MediaDetailDiskStore.maxPersistedEntries,
-                  let evictedKey = persistedKeyOrder.first {
-                persistedKeyOrder.removeFirst()
-                persistedDetails.removeValue(forKey: evictedKey)
-            }
-            let snapshot = persistedDetails
-            Task { [diskStore] in
-                await diskStore.scheduleSave(snapshot)
-            }
+            registerAndPersistDetail(result, for: item)
         } else if !Task.isCancelled, !isPlaybackActive {
             failedKeys.insert(diskKey)
         }
