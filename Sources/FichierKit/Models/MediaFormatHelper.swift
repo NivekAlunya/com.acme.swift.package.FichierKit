@@ -7,10 +7,22 @@ import Foundation
 
 /// Utility helper for formatting bytes and timestamps consistently across platforms.
 public enum MediaFormatHelper: Sendable {
-    /// Formats a raw byte count into human-readable text (e.g. "14.2 MB").
+    /// Formats a raw byte count into human-readable decimal text (e.g. "14.2 MB")
+    /// without invoking Foundation `FormatStyle` / ICU per scroll cell.
     public static func formatByteCount(_ bytes: Int64) -> String {
         guard bytes > 0 else { return "0 B" }
-        return bytes.formatted(.byteCount(style: .file))
+        let value = Double(bytes)
+        if value < 1_000 {
+            return "\(bytes) B"
+        } else if value < 1_000_000 {
+            return String(format: "%.0f KB", value / 1_000)
+        } else if value < 1_000_000_000 {
+            return String(format: "%.1f MB", value / 1_000_000)
+        } else if value < 1_000_000_000_000 {
+            return String(format: "%.2f GB", value / 1_000_000_000)
+        } else {
+            return String(format: "%.2f TB", value / 1_000_000_000_000)
+        }
     }
 
     /// Formats an optional date into localized display text.

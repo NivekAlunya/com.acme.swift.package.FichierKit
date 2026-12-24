@@ -100,6 +100,20 @@ nonisolated public final class MediaCacheManager: Sendable {
     private static let heicEncodeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
     
     // MARK: - Key Hashing
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    /// Fast lowercase hexadecimal SHA-256 digest without per-byte `String(format:)` allocations.
+    private static func sha256Hex(_ raw: String) -> String {
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in digest {
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     
     /// Computes a cryptographically stable SHA-256 cache key for an image thumbnail.
     ///
@@ -116,8 +130,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         } else {
             raw = "\(connectionID)|\(shareName)::\(path)_\(Int(dimension))"
         }
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
     
     /// Computes a SHA-256 hash key for a video file cache location.
@@ -134,8 +147,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         } else {
             raw = "\(connectionID)|\(shareName)::\(path)"
         }
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
     
     /// Computes a path-independent SHA-256 cache key from file metadata (`name`, `size`, `modifiedDate`)
@@ -157,8 +169,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         videoTag = isVideo ? "_vid" : ""
         #endif
         let raw = "\(connectionID)|\(shareName)::\(name)|\(size)|\(modifiedSeconds)\(videoTag)_\(Int(dimension))"
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
 
     /// Resolves the canonical thumbnail cache key for a path-based item.
