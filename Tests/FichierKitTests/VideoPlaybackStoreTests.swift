@@ -16,9 +16,9 @@ struct VideoPlaybackStoreTests {
         let suiteName: String
     }
 
-    private func makeCleanStore() -> TestContext {
+    private func makeCleanStore() throws -> TestContext {
         let suiteName = "VideoPlaybackStoreTests_\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
         let store = VideoPlaybackStore(userDefaults: defaults)
         return TestContext(store: store, defaults: defaults, suiteName: suiteName)
     }
@@ -44,8 +44,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify savePosition ignores invalid inputs under 2 seconds")
     @MainActor
-    func testSavePositionIgnoresShortPlayback() {
-        let ctx = makeCleanStore()
+    func testSavePositionIgnoresShortPlayback() throws {
+        let ctx = try makeCleanStore()
 
         ctx.store.savePosition(1.5, duration: 100.0, for: "item-1")
         #expect(ctx.store.status(for: "item-1") == .unwatched)
@@ -60,8 +60,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify in-progress tracking and resume position")
     @MainActor
-    func testInProgressTracking() {
-        let ctx = makeCleanStore()
+    func testInProgressTracking() throws {
+        let ctx = try makeCleanStore()
 
         ctx.store.savePosition(30.0, duration: 120.0, for: "item-2")
         #expect(ctx.store.status(for: "item-2") == .inProgress(progress: 0.25))
@@ -73,8 +73,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify automatic completion detection near end of video")
     @MainActor
-    func testAutomaticCompletion() {
-        let ctx = makeCleanStore()
+    func testAutomaticCompletion() throws {
+        let ctx = try makeCleanStore()
 
         // At 90% watched
         ctx.store.savePosition(92.0, duration: 100.0, for: "item-3")
@@ -89,8 +89,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify clearPosition removes in-memory and persisted records")
     @MainActor
-    func testClearPosition() {
-        let ctx = makeCleanStore()
+    func testClearPosition() throws {
+        let ctx = try makeCleanStore()
 
         ctx.store.savePosition(40.0, duration: 100.0, for: "item-5")
         #expect(ctx.store.status(for: "item-5") == .inProgress(progress: 0.4))
@@ -102,8 +102,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify VideoPlaybackStoreProtocol async conformance")
     @MainActor
-    func testProtocolConformance() async {
-        let ctx = makeCleanStore()
+    func testProtocolConformance() async throws {
+        let ctx = try makeCleanStore()
         let protocolStore: any VideoPlaybackStoreProtocol = ctx.store
 
         await protocolStore.savePlaybackPosition(itemID: "proto-1", time: 45.0, duration: 100.0)
@@ -117,8 +117,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify MediaSourceItem helper methods")
     @MainActor
-    func testMediaSourceItemHelpers() {
-        let ctx = makeCleanStore()
+    func testMediaSourceItemHelpers() throws {
+        let ctx = try makeCleanStore()
         let sourceItem = MediaSourceItem(
             id: "smb-item-1",
             name: "movie.mp4",
@@ -143,8 +143,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify persistence and reload across store instances")
     @MainActor
-    func testPersistenceAcrossInstances() {
-        let ctx = makeCleanStore()
+    func testPersistenceAcrossInstances() throws {
+        let ctx = try makeCleanStore()
         defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
 
         ctx.store.savePosition(50.0, duration: 200.0, for: "persist-1")
@@ -158,8 +158,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify manual markFinished with zero duration persists across instances")
     @MainActor
-    func testManualMarkFinishedWithoutDuration() async {
-        let ctx = makeCleanStore()
+    func testManualMarkFinishedWithoutDuration() async throws {
+        let ctx = try makeCleanStore()
         defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
 
         let protocolStore: any VideoPlaybackStoreProtocol = ctx.store
@@ -173,8 +173,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Verify manual markFinished with zero duration preserves previously recorded duration")
     @MainActor
-    func testManualMarkFinishedPreservesExistingDuration() async {
-        let ctx = makeCleanStore()
+    func testManualMarkFinishedPreservesExistingDuration() async throws {
+        let ctx = try makeCleanStore()
         defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
 
         ctx.store.savePosition(30.0, duration: 120.0, for: "preserve-dur")
@@ -187,8 +187,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Preferred playback engine persists across instances and migrates on rename")
     @MainActor
-    func testPreferredEnginePersistenceAndMigration() {
-        let ctx = makeCleanStore()
+    func testPreferredEnginePersistenceAndMigration() throws {
+        let ctx = try makeCleanStore()
         defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
 
         #expect(ctx.store.preferredEngine(for: "video-mp4") == nil)
@@ -205,8 +205,8 @@ struct VideoPlaybackStoreTests {
 
     @Test("Preferred playback engine handles fallbackKey lookup, cleanup, clearing, and equal-key guard")
     @MainActor
-    func testPreferredEngineFallbackKeyEdgeCases() {
-        let ctx = makeCleanStore()
+    func testPreferredEngineFallbackKeyEdgeCases() throws {
+        let ctx = try makeCleanStore()
         defer { ctx.defaults.removePersistentDomain(forName: ctx.suiteName) }
 
         // Equal id and fallbackKey must not erase the newly stored value
