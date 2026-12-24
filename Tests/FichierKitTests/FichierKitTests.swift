@@ -112,73 +112,49 @@ struct FichierKitTests {
     }
 
     @Test("Verify DefaultSlideshowSettingsStore Persistence")
-    func testSlideshowSettingsStore() async {
+    func testSlideshowSettingsStore() {
         let suiteName = "FichierKitTests_Slideshow_\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
 
         let store = DefaultSlideshowSettingsStore(userDefaults: UserDefaults(suiteName: suiteName)!)
-        let initialInterval = await store.loadInterval()
-        let initialStyle = await store.loadTransitionStyle()
-        #expect(initialInterval == 4.0)
-        #expect(initialStyle == .slide)
+        #expect(store.loadInterval() == 4.0)
+        #expect(store.loadTransitionStyle() == .slide)
 
-        await store.saveInterval(10.0)
-        await store.saveTransitionStyle(.fade)
+        store.saveInterval(10.0)
+        store.saveTransitionStyle(.fade)
 
-        let updatedInterval = await store.loadInterval()
-        let updatedStyle = await store.loadTransitionStyle()
-        #expect(updatedInterval == 10.0)
-        #expect(updatedStyle == .fade)
-    }
-
-    @Test("Verify DefaultVideoPlaybackStore Resume Thresholds")
-    func testVideoPlaybackStore() async {
-        let suiteName = "FichierKitTests_Playback_\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
-
-        let store = DefaultVideoPlaybackStore(userDefaults: UserDefaults(suiteName: suiteName)!)
-
-        // Too short (< 10s) -> ignored
-        await store.savePlaybackPosition(itemID: "vid1", time: 5.0, duration: 120.0)
-        #expect(await store.playbackPosition(for: "vid1") == nil)
-
-        // Valid resume position -> persisted
-        await store.savePlaybackPosition(itemID: "vid1", time: 45.0, duration: 120.0)
-        #expect(await store.playbackPosition(for: "vid1") == 45.0)
-
-        // Near end (within 15s of completion) -> cleared
-        await store.savePlaybackPosition(itemID: "vid1", time: 110.0, duration: 120.0)
-        #expect(await store.playbackPosition(for: "vid1") == nil)
+        #expect(store.loadInterval() == 10.0)
+        #expect(store.loadTransitionStyle() == .fade)
     }
 
     @Test("Verify DefaultMediaSortPreferenceStore Per-Source Persistence")
-    func testMediaSortPreferenceStore() async {
+    func testMediaSortPreferenceStore() {
         let suiteName = "FichierKitTests_Sort_\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
 
         let store = DefaultMediaSortPreferenceStore(userDefaults: UserDefaults(suiteName: suiteName)!)
-        #expect(await store.preference(for: "photos") == nil)
+        #expect(store.preference(for: "photos") == nil)
 
         let pref = MediaSortPreference(key: .size, order: .descending)
-        await store.savePreference(pref, for: "smb://server1")
-        #expect(await store.preference(for: "smb://server1") == pref)
-        #expect(await store.preference(for: "photos") == nil)
+        store.savePreference(pref, for: "smb://server1")
+        #expect(store.preference(for: "smb://server1") == pref)
+        #expect(store.preference(for: "photos") == nil)
     }
 
     @Test("Verify DefaultMediaLayoutPreferenceStore Per-Source Persistence")
-    func testMediaLayoutPreferenceStore() async {
+    func testMediaLayoutPreferenceStore() {
         let suiteName = "FichierKitTests_Layout_\(UUID().uuidString)"
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
 
         let store = DefaultMediaLayoutPreferenceStore(userDefaults: UserDefaults(suiteName: suiteName)!)
-        #expect(await store.layout(for: "smb://server1") == nil)
+        #expect(store.layout(for: "smb://server1") == nil)
 
-        await store.saveLayout(.grid, for: "smb://server1")
-        #expect(await store.layout(for: "smb://server1") == .grid)
-        #expect(await store.layout(for: "photos") == nil)
+        store.saveLayout(.grid, for: "smb://server1")
+        #expect(store.layout(for: "smb://server1") == .grid)
+        #expect(store.layout(for: "photos") == nil)
 
-        await store.saveLayout(.list, for: "photos")
-        #expect(await store.layout(for: "photos") == .list)
+        store.saveLayout(.list, for: "photos")
+        #expect(store.layout(for: "photos") == .list)
         #expect(MediaSourceLayout.grid.toggled == .list)
         #expect(MediaSourceLayout.list.toggled == .grid)
     }

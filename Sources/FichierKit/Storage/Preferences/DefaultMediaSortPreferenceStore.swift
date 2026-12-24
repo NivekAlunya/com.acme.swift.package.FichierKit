@@ -6,8 +6,8 @@
 import Foundation
 import Wappn
 
-/// Actor-isolated `UserDefaults` store remembering the last chosen sort configuration per media source.
-public actor DefaultMediaSortPreferenceStore: MediaSortPreferenceStoreProtocol {
+/// Thread-safe `UserDefaults` store remembering the last chosen sort configuration per media source.
+public final class DefaultMediaSortPreferenceStore: MediaSortPreferenceStoreProtocol, @unchecked Sendable {
     public static let shared = DefaultMediaSortPreferenceStore()
 
     private let userDefaults: UserDefaults
@@ -17,7 +17,7 @@ public actor DefaultMediaSortPreferenceStore: MediaSortPreferenceStoreProtocol {
         self.userDefaults = userDefaults
     }
 
-    public func savePreference(_ preference: MediaSortPreference, for sourceID: String) async {
+    public func savePreference(_ preference: MediaSortPreference, for sourceID: String) {
         do {
             let encoded = try JSONEncoder().encode(preference)
             userDefaults.set(encoded, forKey: keyPrefix + sourceID)
@@ -26,7 +26,7 @@ public actor DefaultMediaSortPreferenceStore: MediaSortPreferenceStoreProtocol {
         }
     }
 
-    public func preference(for sourceID: String) async -> MediaSortPreference? {
+    public func preference(for sourceID: String) -> MediaSortPreference? {
         guard let data = userDefaults.data(forKey: keyPrefix + sourceID) else {
             return nil
         }

@@ -6,8 +6,8 @@
 
 import Foundation
 
-/// Actor-isolated `UserDefaults` store remembering the last chosen browser layout per media source.
-public actor DefaultMediaLayoutPreferenceStore: MediaLayoutPreferenceStoreProtocol {
+/// Thread-safe `UserDefaults` store remembering the last chosen browser layout per media source.
+public final class DefaultMediaLayoutPreferenceStore: MediaLayoutPreferenceStoreProtocol, @unchecked Sendable {
     public static let shared = DefaultMediaLayoutPreferenceStore()
 
     private let userDefaults: UserDefaults
@@ -17,11 +17,11 @@ public actor DefaultMediaLayoutPreferenceStore: MediaLayoutPreferenceStoreProtoc
         self.userDefaults = userDefaults
     }
 
-    public func saveLayout(_ layout: MediaSourceLayout, for sourceID: String) async {
+    public func saveLayout(_ layout: MediaSourceLayout, for sourceID: String) {
         userDefaults.set(layout.rawValue, forKey: keyPrefix + sourceID)
     }
 
-    public func layout(for sourceID: String) async -> MediaSourceLayout? {
+    public func layout(for sourceID: String) -> MediaSourceLayout? {
         guard let rawValue = userDefaults.string(forKey: keyPrefix + sourceID) else {
             return nil
         }

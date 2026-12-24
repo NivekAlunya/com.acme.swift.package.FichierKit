@@ -5,8 +5,8 @@
 
 import Foundation
 
-/// Actor-isolated `UserDefaults` store managing slideshow interval and transition style.
-public actor DefaultSlideshowSettingsStore: SlideshowSettingsStoreProtocol {
+/// Thread-safe `UserDefaults` store managing slideshow interval and transition style.
+public final class DefaultSlideshowSettingsStore: SlideshowSettingsStoreProtocol, @unchecked Sendable {
     public static let shared = DefaultSlideshowSettingsStore()
 
     private let userDefaults: UserDefaults
@@ -18,16 +18,16 @@ public actor DefaultSlideshowSettingsStore: SlideshowSettingsStoreProtocol {
         self.userDefaults = userDefaults
     }
 
-    public func loadInterval() async -> TimeInterval {
+    public func loadInterval() -> TimeInterval {
         let value = userDefaults.double(forKey: intervalKey)
         return value > 0 ? value : defaultInterval
     }
 
-    public func saveInterval(_ interval: TimeInterval) async {
+    public func saveInterval(_ interval: TimeInterval) {
         userDefaults.set(interval, forKey: intervalKey)
     }
 
-    public func loadTransitionStyle() async -> SlideshowTransitionStyle {
+    public func loadTransitionStyle() -> SlideshowTransitionStyle {
         guard let rawValue = userDefaults.string(forKey: styleKey),
               let style = SlideshowTransitionStyle(rawValue: rawValue) else {
             return .slide
@@ -35,7 +35,7 @@ public actor DefaultSlideshowSettingsStore: SlideshowSettingsStoreProtocol {
         return style
     }
 
-    public func saveTransitionStyle(_ style: SlideshowTransitionStyle) async {
+    public func saveTransitionStyle(_ style: SlideshowTransitionStyle) {
         userDefaults.set(style.rawValue, forKey: styleKey)
     }
 }
