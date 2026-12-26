@@ -324,7 +324,7 @@ public actor SMBVideoThumbnailLoader {
             if let nativeImage = await extractWithSMBAVFoundation(
                 client: client,
                 request: request,
-                timeoutSeconds: 5.0,
+                timeoutSeconds: 8.0,
                 sampleAttempt: sampleAttempt,
                 onRegisterCancel: onRegisterCancel
             ) {

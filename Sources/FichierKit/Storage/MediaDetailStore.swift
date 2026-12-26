@@ -365,10 +365,21 @@ public final class MediaDetailStore {
         }
 
         let ext = (item.name as NSString).pathExtension.lowercased()
-        guard SupportedMediaTypes.isImage(extension: ext)
+        let isImage = SupportedMediaTypes.isImage(extension: ext)
+        guard isImage
             || (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
             || SupportedMediaTypes.isNativeAudio(extension: ext) else {
             return nil
+        }
+
+        // Let visible video thumbnails finish before opening a separate AVURLAsset stream on SMB:shared,
+        // so thumbnails don't contend on the serialized connection and their extracted duration can be reused.
+        if !isImage {
+            await ThumbnailPrefetchCoordinator.shared.waitUntilIdleForBackground()
+            guard !isPlaybackActive, !Task.isCancelled else { return nil }
+            if let cached = cachedDetail(for: item) {
+                return cached
+            }
         }
 
         return try? await smbProbeLimiter.withPermit { [weak self] in

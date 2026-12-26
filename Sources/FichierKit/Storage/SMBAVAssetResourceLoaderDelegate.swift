@@ -19,6 +19,7 @@ import Wappn
 public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, Sendable {
     public static let scheme = "smbstream"
     public static let defaultChunkSize = 256 * 1024
+    private static let boundedRangeChunkSize = 2 * 1024 * 1024
 
     private let client: any SMBClientProtocol
     private let share: String
@@ -152,14 +153,16 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
         let tracker = self.taskTracker
         let requestBox = SMBResourceLoadingRequestBox(loadingRequest)
         let reqLength = targetEnd - startOffset
+        let toEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? false
+        let effectiveChunkSize = toEnd ? chunkSize : max(chunkSize, Self.boundedRangeChunkSize)
         #if DEBUG
         let startedAt = ContinuousClock.now
-        let toEnd = loadingRequest.dataRequest?.requestsAllDataToEndOfResource ?? false
         logi("[AVLoader] start off=\(startOffset) len=\(reqLength) toEnd=\(toEnd)")
         #endif
 
-        // Read in `chunkSize` pieces and dispatch every `loadingRequest` / `dataRequest` access
-        // onto AVFoundation's serial `delegateQueue` to avoid TOCTOU races and Obj-C exceptions.
+        // Read in `effectiveChunkSize` pieces (`256 KB` for unbounded probes that AVFoundation often cancels
+        // after one chunk; at least `2 MB` for bounded `moov` reads to cut SMB round-trips ~8x) and dispatch
+        // every `loadingRequest` / `dataRequest` access onto AVFoundation's serial `delegateQueue`.
         tracker.enqueueStart(
             request: requestBox,
             isCancelled: loadingRequest.isCancelled,
@@ -175,6 +178,7 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
                     guard let result = try await self.readAndForwardChunks(
                         startOffset: startOffset,
                         targetEnd: targetEnd,
+                        chunkSize: effectiveChunkSize,
                         requestBox: requestBox,
                         delegateQueue: delegateQueue
                     ) else {
@@ -212,6 +216,7 @@ public nonisolated final class SMBAVAssetResourceLoaderDelegate: NSObject, AVAss
     private func readAndForwardChunks(
         startOffset: Int64,
         targetEnd: Int64,
+        chunkSize: Int,
         requestBox: SMBResourceLoadingRequestBox,
         delegateQueue: DispatchQueue?
     ) async throws -> (currentOffset: Int64, reachedPrematureEOF: Bool)? {
