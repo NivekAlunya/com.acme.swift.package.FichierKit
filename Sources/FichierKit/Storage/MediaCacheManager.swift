@@ -81,6 +81,9 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
         
         Task(priority: .background) { [self] in
+            // Defer initial disk sweep so APFS capacity queries don't contend with launch and first scroll.
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
             await self.performMaintenanceSweepAsync()
         }
     }
