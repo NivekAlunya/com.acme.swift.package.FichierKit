@@ -73,11 +73,14 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         if let data = userDefaults.data(forKey: storageKey) {
             do {
                 let decoded = try JSONDecoder().decode([String: VideoPlaybackRecord].self, from: data)
-                self.records = sanitizeDecodedRecords(decoded)
-                for (id, record) in self.records where record.duration > 0 {
+                let sanitized = sanitizeDecodedRecords(decoded)
+                self.records = sanitized
+                for (id, record) in sanitized where record.duration > 0 {
                     MediaDetailStore.shared.registerDetail(MediaFormatHelper.formatDuration(record.duration), for: id)
                 }
-                persist()
+                if sanitized != decoded {
+                    persist()
+                }
             } catch {
                 loge("Failed to decode video playback records from storage: \(error.localizedDescription)")
             }
