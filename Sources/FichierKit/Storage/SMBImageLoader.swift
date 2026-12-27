@@ -32,8 +32,19 @@ public actor SMBImageLoader {
     }()
     #endif
 
-    /// Maximum byte size downloaded for full-resolution image decoding (50 MB).
+    /// Maximum byte size downloaded for standard raster full-resolution image decoding (50 MB).
     public static let maxFullImageDownloadBytes: Int64 = 50 * 1024 * 1024
+
+    /// Maximum byte size downloaded for camera RAW full-resolution image decoding (150 MB).
+    public static let maxRawImageDownloadBytes: Int64 = 150 * 1024 * 1024
+
+    /// Returns the appropriate full-image download byte cap for the given file name.
+    public static func maxDownloadBytes(forFileName fileName: String) -> Int64 {
+        let ext = (fileName as NSString).pathExtension
+        return PhotoSubtype.from(extension: ext) == .raw
+            ? maxRawImageDownloadBytes
+            : maxFullImageDownloadBytes
+    }
 
     private let maxThumbnailDownloadBytes: Int64 = 25 * 1024 * 1024
     private let downloadLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
@@ -247,7 +258,7 @@ public actor SMBImageLoader {
             data = try await sharesSource.client.readFileData(
                 share: share,
                 path: path,
-                maxBytes: Self.maxFullImageDownloadBytes
+                maxBytes: Self.maxDownloadBytes(forFileName: path)
             )
         } catch {
             loge("Failed to read full image data for \(FichierKitLog.redacted(share))/\(FichierKitLog.redacted(path)): \(error.localizedDescription)")
