@@ -7,7 +7,7 @@
 import Foundation
 
 /// Abstraction for SMB network file system operations.
-public protocol SMBClientProtocol: Sendable {
+public protocol SMBClientProtocol: AnyObject, Sendable {
     /// Discovers and returns available share names on the connected server.
     func listShares() async throws -> [String]
 

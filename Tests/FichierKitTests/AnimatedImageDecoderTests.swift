@@ -115,6 +115,17 @@ struct AnimatedImageDecoderTests {
         #expect(decoded.estimatedDecodedByteCost <= budget)
     }
 
+    @Test("Non-positive pixel, frame, or byte limits return nil")
+    func nonPositiveLimitsReturnNil() throws {
+        let gifData = try makeAnimatedGIF(size: CGSize(width: 8, height: 8), frameCount: 2, frameDelay: 0.1)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxPixelSize: 0) == nil)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxPixelSize: -1) == nil)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxFrames: 0) == nil)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxFrames: -2) == nil)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxTotalDecodedBytes: 0) == nil)
+        #expect(AnimatedImageDecoder.decode(from: gifData, maxTotalDecodedBytes: -1024) == nil)
+    }
+
     @Test("SMBImageLoader.decodeDownsampledImage returns nil on corrupt or empty data")
     func decodeDownsampledImageRejectsInvalidData() {
         #expect(SMBImageLoader.decodeDownsampledImage(from: Data([0xDE, 0xAD, 0xBE, 0xEF]), maxPixelSize: 128) == nil)
