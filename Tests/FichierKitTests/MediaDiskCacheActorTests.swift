@@ -69,4 +69,33 @@ struct MediaDiskCacheActorTests {
         let filtered = await actor.filterExistingFiles(among: [existingURL, missingURL])
         #expect(filtered == [existingURL])
     }
+
+    @Test("removeFiles(in:withExtension:) removes matching regular files case-insensitively and preserves others")
+    func removeFilesWithExtensionPreservesHeicAndDirectories() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let actor = MediaDiskCacheActor()
+        let lowerJPEG = tempDir.appendingPathComponent("legacy_lower.jpg")
+        let upperJPEG = tempDir.appendingPathComponent("nested/legacy_upper.JPG")
+        let heicFile = tempDir.appendingPathComponent("current.heic")
+        let otherFile = tempDir.appendingPathComponent("keep.png")
+        let jpegDir = tempDir.appendingPathComponent("folder.jpg", isDirectory: true)
+        let fileInsideJPEGDir = jpegDir.appendingPathComponent("inside.heic")
+
+        try await actor.writeData(Data([0x01]), to: lowerJPEG)
+        try await actor.writeData(Data([0x02]), to: upperJPEG)
+        try await actor.writeData(Data([0x03]), to: heicFile)
+        try await actor.writeData(Data([0x04]), to: otherFile)
+        try await actor.writeData(Data([0x05]), to: fileInsideJPEGDir)
+
+        await actor.removeFiles(in: tempDir, withExtension: "jpg")
+
+        #expect(await actor.readData(from: lowerJPEG) == nil)
+        #expect(await actor.readData(from: upperJPEG) == nil)
+        #expect(await actor.readData(from: heicFile) == Data([0x03]))
+        #expect(await actor.readData(from: otherFile) == Data([0x04]))
+        #expect(FileManager.default.fileExists(atPath: jpegDir.path))
+        #expect(await actor.readData(from: fileInsideJPEGDir) == Data([0x05]))
+    }
 }

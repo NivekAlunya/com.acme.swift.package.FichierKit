@@ -21,7 +21,7 @@ public actor SMBVideoThumbnailLoader {
     public static let shared = SMBVideoThumbnailLoader()
 
     /// Canonical bounding pixel dimension shared across list rows and grid cards to avoid duplicate fetches.
-    public static let standardMaxDimension: CGFloat = 560
+    public static let standardMaxDimension: CGFloat = MediaCacheManager.standardThumbnailDimension
 
     #if canImport(UIKit)
     private let thumbnailCache: NSCache<NSString, UIImage> = {
@@ -240,8 +240,7 @@ public actor SMBVideoThumbnailLoader {
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
-        let estimatedCost = Int(image.size.width * image.size.height * 4)
-        thumbnailCache.setObject(image, forKey: key as NSString, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(image, forKey: key as NSString, cost: image.estimatedDecodedByteCost)
     }
 
     // MARK: - Private SMB Stream Fetching
@@ -325,7 +324,7 @@ public actor SMBVideoThumbnailLoader {
             if let nativeImage = await extractWithSMBAVFoundation(
                 client: client,
                 request: request,
-                timeoutSeconds: 5.0,
+                timeoutSeconds: 8.0,
                 sampleAttempt: sampleAttempt,
                 onRegisterCancel: onRegisterCancel
             ) {

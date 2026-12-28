@@ -87,4 +87,32 @@ struct SMBAVAssetResourceLoaderDelegateTests {
         #expect(SMBAVAssetResourceLoaderDelegate.recommendedChunkSize(forFileSize: 2 * oneGiB) == 2 * 1024 * 1024)
         #expect(SMBAVAssetResourceLoaderDelegate.recommendedChunkSize(forFileSize: 20 * oneGiB) == 4 * 1024 * 1024)
     }
+
+    @Test("Non-positive chunkSize is clamped so streaming still completes")
+    func nonPositiveChunkSizeClampsSafely() async throws {
+        let videoURL = try await VideoTestFixtureGenerator.createMultiKeyframeMP4File(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+        let mp4Data = try Data(contentsOf: videoURL)
+
+        let client = RangeOnlyMockSMBClient(files: ["Media/clamped.mp4": mp4Data])
+        let delegate = SMBAVAssetResourceLoaderDelegate(
+            client: client,
+            share: "Media",
+            path: "clamped.mp4",
+            fileName: "clamped.mp4",
+            fileSize: Int64(mp4Data.count),
+            chunkSize: 0
+        )
+        let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: "clamped.mp4")
+        let asset = AVURLAsset(url: streamURL)
+        asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
+        defer {
+            delegate.cancelAll()
+            asset.cancelLoading()
+            asset.resourceLoader.setDelegate(nil, queue: nil)
+        }
+
+        let duration = try await asset.load(.duration)
+        #expect(duration.seconds > 0.5)
+    }
 }

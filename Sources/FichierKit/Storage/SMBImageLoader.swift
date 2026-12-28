@@ -32,8 +32,21 @@ public actor SMBImageLoader {
     }()
     #endif
 
+    /// Maximum byte size downloaded for standard raster full-resolution image decoding (50 MB).
+    public static let maxFullImageDownloadBytes: Int64 = 50 * 1024 * 1024
+
+    /// Maximum byte size downloaded for camera RAW full-resolution image decoding (150 MB).
+    public static let maxRawImageDownloadBytes: Int64 = 150 * 1024 * 1024
+
+    /// Returns the appropriate full-image download byte cap for the given file name.
+    public static func maxDownloadBytes(forFileName fileName: String) -> Int64 {
+        let ext = (fileName as NSString).pathExtension
+        return PhotoSubtype.from(extension: ext) == .raw
+            ? maxRawImageDownloadBytes
+            : maxFullImageDownloadBytes
+    }
+
     private let maxThumbnailDownloadBytes: Int64 = 25 * 1024 * 1024
-    private let maxFullImageDownloadBytes: Int64 = 50 * 1024 * 1024
     private let downloadLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
 
     public init() {}
@@ -172,8 +185,7 @@ public actor SMBImageLoader {
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
-        let estimatedCost = Int(image.size.width * image.size.height * 4)
-        thumbnailCache.setObject(image, forKey: key as NSString, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(image, forKey: key as NSString, cost: image.estimatedDecodedByteCost)
     }
 
     private nonisolated static func canonicalThumbnailDimension(for targetSize: CGSize) -> CGFloat {
@@ -214,8 +226,7 @@ public actor SMBImageLoader {
             return nil
         }
 
-        let estimatedCost = Int(decoded.size.width * decoded.size.height * 4)
-        thumbnailCache.setObject(decoded, forKey: cacheKey, cost: max(1, estimatedCost))
+        thumbnailCache.setObject(decoded, forKey: cacheKey, cost: decoded.estimatedDecodedByteCost)
         return decoded
     }
 
@@ -247,7 +258,7 @@ public actor SMBImageLoader {
             data = try await sharesSource.client.readFileData(
                 share: share,
                 path: path,
-                maxBytes: maxFullImageDownloadBytes
+                maxBytes: Self.maxDownloadBytes(forFileName: path)
             )
         } catch {
             loge("Failed to read full image data for \(FichierKitLog.redacted(share))/\(FichierKitLog.redacted(path)): \(error.localizedDescription)")
@@ -263,8 +274,7 @@ public actor SMBImageLoader {
             return nil
         }
 
-        let estimatedCost = Int(decoded.size.width * decoded.size.height * 4)
-        fullImageCache.setObject(decoded, forKey: cacheKey, cost: max(1, estimatedCost))
+        fullImageCache.setObject(decoded, forKey: cacheKey, cost: decoded.estimatedDecodedByteCost)
         return decoded
     }
 
@@ -282,36 +292,42 @@ public actor SMBImageLoader {
     }
 
     public nonisolated static func decodeDownsampledImage(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        guard !data.isEmpty, maxPixelSize > 0 else {
+            return nil
+        }
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false
         ]
         guard let imageSource = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
-            return UIImage(data: data)
+            return nil
         }
 
         let downsampleOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize.rounded(.down))
         ]
 
-        if let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, downsampleOptions as CFDictionary) {
-            return UIImage(cgImage: cgImage)
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, downsampleOptions as CFDictionary) else {
+            return nil
         }
-        return UIImage(data: data)
+        return UIImage(cgImage: cgImage)
     }
 
     public nonisolated static func decodeDownsampledImage(from url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        guard maxPixelSize > 0 else {
+            return nil
+        }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize.rounded(.down))
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return UIImage(contentsOfFile: url.path)
+            return nil
         }
         return UIImage(cgImage: cgImage)
     }

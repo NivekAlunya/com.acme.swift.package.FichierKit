@@ -72,6 +72,23 @@ struct MediaDetailStoreTests {
         #expect(MediaFormatHelper.formatPageCount(12) == "12 pages")
     }
 
+    @Test("Format byte counts and unit rollover boundaries accurately")
+    func testFormatByteCountBoundaries() {
+        #expect(MediaFormatHelper.formatByteCount(-10) == "0 B")
+        #expect(MediaFormatHelper.formatByteCount(0) == "0 B")
+        #expect(MediaFormatHelper.formatByteCount(999) == "999 B")
+        #expect(MediaFormatHelper.formatByteCount(1_000) == "1 KB")
+        #expect(MediaFormatHelper.formatByteCount(999_499) == "999 KB")
+        #expect(MediaFormatHelper.formatByteCount(999_500) == "1.0 MB")
+        #expect(MediaFormatHelper.formatByteCount(1_000_000) == "1.0 MB")
+        #expect(MediaFormatHelper.formatByteCount(999_949_999) == "999.9 MB")
+        #expect(MediaFormatHelper.formatByteCount(999_950_000) == "1.00 GB")
+        #expect(MediaFormatHelper.formatByteCount(1_000_000_000) == "1.00 GB")
+        #expect(MediaFormatHelper.formatByteCount(999_994_999_999) == "999.99 GB")
+        #expect(MediaFormatHelper.formatByteCount(999_995_000_000) == "1.00 TB")
+        #expect(MediaFormatHelper.formatByteCount(1_500_000_000_000) == "1.50 TB")
+    }
+
     @Test("MediaDetailStore synchronous caching and registration")
     @MainActor
     func testMediaDetailStoreCache() {
@@ -339,6 +356,76 @@ struct MediaDetailStoreTests {
         store.setPlaybackActive(false)
         let resolved = await store.resolveDetail(for: item, resolver: resolver)
         #expect(resolved == "24 × 24")
+    }
+    @Test("Continuous registerAndPersistDetail bursts flush within persistDelay without starvation")
+    @MainActor
+    func testContinuousDetailRegistrationsDoNotStarveSave() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_nostarve_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = MediaDetailStore(diskFileURL: tempURL, persistDelay: .milliseconds(60))
+        for idx in 1...8 {
+            let item = MediaSourceItem(
+                id: "conn-1|Share::item\(idx).mp4",
+                name: "item\(idx).mp4",
+                path: "item\(idx).mp4",
+                type: .video,
+                size: 1000,
+                modifiedDate: Date(timeIntervalSince1970: 1_750_000_000 + Double(idx)),
+                sourceID: "conn-1",
+                smbShare: "Share",
+                smbPath: "item\(idx).mp4"
+            )
+            store.registerAndPersistDetail("00:0\(idx)", for: item)
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+
+        #expect(FileManager.default.fileExists(atPath: tempURL.path))
+    }
+
+    @Test("MediaDetailStore.flush writes immediately before persistDelay and skips when clean")
+    @MainActor
+    func testMediaDetailStoreFlushWritesImmediatelyAndNoOpsWhenClean() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_flush_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = MediaDetailStore(diskFileURL: tempURL, persistDelay: .seconds(30))
+        await store.flush()
+        #expect(!FileManager.default.fileExists(atPath: tempURL.path))
+
+        let item = MediaSourceItem(
+            id: "conn-1|Share::flush.mp4",
+            name: "flush.mp4",
+            path: "flush.mp4",
+            type: .video,
+            size: 1234,
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_000),
+            sourceID: "conn-1",
+            smbShare: "Share",
+            smbPath: "flush.mp4"
+        )
+        store.registerAndPersistDetail("05:00", for: item)
+        await store.flush()
+
+        let reloaded = MediaDetailStore(diskFileURL: tempURL)
+        #expect(reloaded.cachedDetail(for: item) == "05:00")
+    }
+
+    @Test("MediaDetailDiskStore.scheduleSave coalesces and persists the latest snapshot")
+    func testDiskStoreScheduleSaveWritesLatestSnapshot() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_latest_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let diskStore = MediaDetailDiskStore(fileURL: tempURL)
+        await diskStore.scheduleSave(["k": "first"])
+        await diskStore.scheduleSave(["k": "latest"])
+        try? await Task.sleep(for: .milliseconds(650))
+
+        let snapshot = MediaDetailDiskStore.loadSnapshot(from: tempURL)
+        #expect(snapshot["k"] == "latest")
     }
     #endif
 }

@@ -36,6 +36,18 @@ public enum PhotoLibrarySaver {
             PHAssetChangeRequest.creationRequestForAsset(from: image)
         }
     }
+
+    /// Exports a local on-disk image file into the user's Camera Roll / Photos library without decoding its bitmap.
+    ///
+    /// Preserves original image bytes, format, and EXIF/RAW metadata while avoiding full-resolution RAM spikes.
+    /// - Parameter fileURL: The file system `URL` referencing the image file.
+    /// - Throws: `CocoaError` or `PHPhotosError` if authorization fails or asset creation is rejected.
+    public static func saveImageToPhotos(at fileURL: URL) async throws {
+        try await ensureAuthorization()
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileURL)
+        }
+    }
     
     /// Exports a local on-disk video file into the user's Camera Roll / Photos library.
     ///

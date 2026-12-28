@@ -53,17 +53,20 @@ public actor PhotoVideoLoader {
         // *deferred resolver* closure, so the potentially long export runs in the caller's task
         // (cancellable) rather than inside the PhotoKit callback.
         let stream = AsyncThrowingStream<@Sendable () async throws -> URL, any Error> { continuation in
+            let cancellation = AtomicCancellationFlag()
             let requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
                 Self.handleAVAssetResult(
                     avAsset: avAsset,
                     info: info,
                     tempExportURL: tempExportURL,
+                    cancellation: cancellation,
                     continuation: continuation
                 )
             }
 
             continuation.onTermination = { termination in
                 if case .cancelled = termination {
+                    cancellation.cancel()
                     PHImageManager.default().cancelImageRequest(requestID)
                 }
             }
@@ -93,10 +96,11 @@ public actor PhotoVideoLoader {
         avAsset: AVAsset?,
         info: [AnyHashable: Any]?,
         tempExportURL: URL,
+        cancellation: AtomicCancellationFlag,
         continuation: AsyncThrowingStream<@Sendable () async throws -> URL, any Error>.Continuation
     ) {
         let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-        if isCancelled || Task.isCancelled {
+        if isCancelled || cancellation.isCancelled {
             continuation.finish(throwing: CancellationError())
             return
         }

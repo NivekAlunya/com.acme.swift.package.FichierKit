@@ -45,7 +45,7 @@ struct FolderIconPriorityTests {
         let vidKey = manager.folderIconKey(shareName: shareName, folderPath: folderPath, isVideo: true)
         let legacyKey = manager.legacyFolderIconKey(shareName: shareName, folderPath: folderPath)
         for key in [imgKey, vidKey, legacyKey] {
-            let fileURL = manager.thumbnailsDirectory.appendingPathComponent("\(key).jpg")
+            let fileURL = manager.thumbnailsDirectory.appendingPathComponent("\(key).\(MediaCacheManager.thumbnailFileExtension)")
             try? FileManager.default.removeItem(at: fileURL)
         }
     }

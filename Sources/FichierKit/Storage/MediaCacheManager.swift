@@ -10,6 +10,12 @@ import UIKit
 import AVFoundation
 import CryptoKit
 import Wappn
+#if canImport(ImageIO)
+import ImageIO
+#endif
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
 #if canImport(PDFKit) && !os(tvOS)
 import PDFKit
 #endif
@@ -19,7 +25,7 @@ import PDFKit
 /// ### Architecture & Concurrency Overview
 /// - **Thread Safety & Concurrency**: Conforms to `Sendable` as an immutable coordinator with atomic filesystem operations.
 ///   Heavy I/O calculations (directory sweeps, eviction, size summation) execute on background detached tasks (`priority: .utility`).
-/// - **Universal Master Thumbnail Dimension (560px)**: Employs a single master dimension of 560 px for all cached thumbnails.
+/// - **Universal Master Thumbnail Dimension (440px)**: Employs a single master dimension of 440 px for all cached thumbnails.
 ///   Whether the user displays List, Compact Grid (120px), Medium Grid (180px), or Large Grid (280px), a single cached file
 ///   satisfies all views with native CoreGraphics scaling, eliminating duplicate downloads and multiple cache files per photo.
 /// - **Dynamic Host Disk Budgeting**: Continuously probes available volume space via `volumeAvailableCapacityForImportantUsageKey`.
@@ -37,7 +43,7 @@ nonisolated public final class MediaCacheManager: Sendable {
     /// Isolated actor serializing all background disk mutations, file migrations, and evictions.
     public let diskActor: MediaDiskCacheActor
     
-    /// Local directory storing JPEG downsampled thumbnails.
+    /// Local directory storing HEIC downsampled thumbnails.
     public let thumbnailsDirectory: URL
     
     /// Local directory caching downloaded video files and streaming buffers.
@@ -75,16 +81,42 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
         
         Task(priority: .background) { [self] in
+            // Defer initial disk sweep so APFS capacity queries don't contend with launch and first scroll.
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
             await self.performMaintenanceSweepAsync()
         }
     }
     
-    // MARK: - Thumbnail Master Dimension
+    // MARK: - Thumbnail Master Dimension & Format
     
-    /// The universal master pixel dimension for all on-disk cached thumbnails (560px).
-    public static let standardThumbnailDimension: CGFloat = 560
+    /// The universal master pixel dimension (longest edge) for all on-disk cached thumbnails (440px).
+    public static let standardThumbnailDimension: CGFloat = 440
+
+    /// On-disk thumbnail file extension.
+    public static let thumbnailFileExtension: String = "heic"
+
+    /// HEIC lossy compression quality used for persisted thumbnails.
+    private static let heicCompressionQuality: CGFloat = 0.68
+
+    /// Caps concurrent HEIC encodes so VideoToolbox / CPU aren't saturated during cold-cache bursts.
+    private static let heicEncodeLimiter = SMBVideoThumbnailLimiter(maxConcurrent: 2)
     
     // MARK: - Key Hashing
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    /// Fast lowercase hexadecimal SHA-256 digest without per-byte `String(format:)` allocations.
+    private static func sha256Hex(_ raw: String) -> String {
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in digest {
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     
     /// Computes a cryptographically stable SHA-256 cache key for an image thumbnail.
     ///
@@ -101,8 +133,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         } else {
             raw = "\(connectionID)|\(shareName)::\(path)_\(Int(dimension))"
         }
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
     
     /// Computes a SHA-256 hash key for a video file cache location.
@@ -119,8 +150,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         } else {
             raw = "\(connectionID)|\(shareName)::\(path)"
         }
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
     
     /// Computes a path-independent SHA-256 cache key from file metadata (`name`, `size`, `modifiedDate`)
@@ -142,8 +172,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         videoTag = isVideo ? "_vid" : ""
         #endif
         let raw = "\(connectionID)|\(shareName)::\(name)|\(size)|\(modifiedSeconds)\(videoTag)_\(Int(dimension))"
-        let hash = SHA256.hash(data: Data(raw.utf8))
-        return hash.map { String(format: "%02x", $0) }.joined()
+        return Self.sha256Hex(raw)
     }
 
     /// Resolves the canonical thumbnail cache key for a path-based item.
@@ -187,7 +216,7 @@ nonisolated public final class MediaCacheManager: Sendable {
         )
     }
 
-    /// Resolves the on-disk URL for a path-based thumbnail key.
+    /// Resolves the on-disk `.heic` URL for a path-based thumbnail key.
     public func thumbnailURLs(
         for shareName: String,
         path: String,
@@ -195,10 +224,10 @@ nonisolated public final class MediaCacheManager: Sendable {
         connectionID: String = ""
     ) -> [URL] {
         let key = thumbnailKey(for: shareName, path: path, dimension: dimension, connectionID: connectionID)
-        return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
+        return [thumbnailURL(for: key)]
     }
 
-    /// Resolves the on-disk URL for a thumbnail using its metadata fingerprint when available.
+    /// Resolves the on-disk `.heic` URL for a thumbnail using its metadata fingerprint when available.
     public func thumbnailURLs(
         for shareName: String,
         path: String,
@@ -219,18 +248,23 @@ nonisolated public final class MediaCacheManager: Sendable {
             dimension: dimension,
             connectionID: connectionID
         )
-        return [thumbnailsDirectory.appendingPathComponent("\(key).jpg")]
+        return [thumbnailURL(for: key)]
+    }
+
+    /// Returns the on-disk `.heic` thumbnail URL for `key`.
+    private func thumbnailURL(for key: String) -> URL {
+        thumbnailsDirectory.appendingPathComponent("\(key).\(Self.thumbnailFileExtension)")
     }
 
     // MARK: - Thumbnail Disk Cache Operations
 
     #if canImport(UIKit)
-    /// Synchronously retrieves a cached thumbnail image from disk.
+    /// Synchronously retrieves a cached `.heic` thumbnail image from disk.
     ///
     /// - Parameter key: The primary SHA-256 key.
     /// - Returns: Decoded `UIImage`, or `nil` if not cached.
     public func getThumbnail(for key: String) -> UIImage? {
-        let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
+        let fileURL = thumbnailURL(for: key)
         guard fileManager.fileExists(atPath: fileURL.path),
               let data = try? Data(contentsOf: fileURL),
               let image = UIImage(data: data) else {
@@ -240,32 +274,93 @@ nonisolated public final class MediaCacheManager: Sendable {
     }
     #endif
 
-    /// Checks whether a cached thumbnail file exists on local disk for the given key.
+    /// Checks whether a cached `.heic` thumbnail file exists on local disk for the given key.
     ///
     /// - Parameter key: The SHA-256 cache key.
     /// - Returns: `true` if the thumbnail file is present; `false` otherwise.
     public func hasThumbnail(for key: String) -> Bool {
-        let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        return fileManager.fileExists(atPath: fileURL.path)
+        fileManager.fileExists(atPath: thumbnailURL(for: key).path)
     }
 
     #if canImport(UIKit)
-    /// Asynchronously retrieves a cached thumbnail from disk off the caller's executor via `MediaDiskCacheActor`.
+    /// Asynchronously retrieves a cached `.heic` thumbnail from disk off the caller's executor via `MediaDiskCacheActor`.
     public func getThumbnailAsync(for key: String) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
-        let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        guard let data = await diskActor.readData(from: fileURL) else { return nil }
+        guard let data = await diskActor.readData(from: thumbnailURL(for: key)) else { return nil }
         return UIImage(data: data)
     }
+
+    /// Encodes a thumbnail as HEIC data, preserving `imageOrientation` and handling non-`CGImage` inputs.
+    static func encodeThumbnailData(_ image: UIImage) -> Data? {
+        #if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+        let cgImage: CGImage
+        let orientation: CGImagePropertyOrientation
+        if let backingCGImage = image.cgImage {
+            cgImage = backingCGImage
+            orientation = cgImagePropertyOrientation(for: image.imageOrientation)
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            let rendered = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: image.size))
+            }
+            guard let renderedCGImage = rendered.cgImage else {
+                loge("Failed to materialize CGImage for HEIC thumbnail encoding")
+                return nil
+            }
+            cgImage = renderedCGImage
+            orientation = .up
+        }
+
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output as CFMutableData,
+            UTType.heic.identifier as CFString,
+            1,
+            nil
+        ) else {
+            loge("Failed to create HEIC image destination for thumbnail encoding")
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: heicCompressionQuality,
+            kCGImagePropertyOrientation: orientation.rawValue
+        ]
+        CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination), output.length > 0 else {
+            loge("Failed to finalize HEIC thumbnail data")
+            return nil
+        }
+        return output as Data
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(ImageIO)
+    private static func cgImagePropertyOrientation(for orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .upMirrored: return .upMirrored
+        case .down: return .down
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .right: return .right
+        case .rightMirrored: return .rightMirrored
+        case .left: return .left
+        @unknown default: return .up
+        }
+    }
+    #endif
     
-    /// Writes an image thumbnail to disk as an atomic JPEG file (82% compression quality).
+    /// Writes an image thumbnail to disk atomically as HEIC.
     ///
     /// - Parameters:
     ///   - image: The `UIImage` to encode.
     ///   - key: The SHA-256 cache key.
     public func saveThumbnail(_ image: UIImage, for key: String) {
-        let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        guard let data = image.jpegData(compressionQuality: 0.82) else { return }
+        guard let data = Self.encodeThumbnailData(image) else { return }
+        let fileURL = thumbnailURL(for: key)
         do {
             try data.write(to: fileURL, options: .atomic)
         } catch {
@@ -273,15 +368,29 @@ nonisolated public final class MediaCacheManager: Sendable {
         }
     }
     
-    /// Asynchronously saves an image thumbnail to disk isolated on `MediaDiskCacheActor`.
-    public func saveThumbnailAsync(_ image: UIImage, for key: String) async {
-        let fileURL = thumbnailsDirectory.appendingPathComponent("\(key).jpg")
-        guard let data = image.jpegData(compressionQuality: 0.82) else { return }
+    /// Encodes a thumbnail as HEIC off the caller's executor under a bounded concurrency limit.
+    static func encodeThumbnailDataAsync(_ image: UIImage) async -> Data? {
+        try? await heicEncodeLimiter.withPermit {
+            await Task.detached(priority: .utility) {
+                encodeThumbnailData(image)
+            }.value
+        }
+    }
+
+    /// Asynchronously writes pre-encoded HEIC thumbnail data to disk isolated on `MediaDiskCacheActor`.
+    func saveThumbnailDataAsync(_ data: Data, for key: String) async {
+        let fileURL = thumbnailURL(for: key)
         do {
             try await diskActor.writeData(data, to: fileURL)
         } catch {
             loge("Failed to write thumbnail asynchronously: \(error.localizedDescription)")
         }
+    }
+
+    /// Asynchronously saves an image thumbnail to disk as HEIC isolated on `MediaDiskCacheActor`.
+    public func saveThumbnailAsync(_ image: UIImage, for key: String) async {
+        guard let data = await Self.encodeThumbnailDataAsync(image) else { return }
+        await saveThumbnailDataAsync(data, for: key)
     }
     #endif
     

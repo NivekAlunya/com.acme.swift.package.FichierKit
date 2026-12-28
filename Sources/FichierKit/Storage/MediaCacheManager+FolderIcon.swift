@@ -95,7 +95,7 @@ extension MediaCacheManager {
     #if canImport(UIKit)
     /// Links a child's thumbnail to its parent folder as the folder icon.
     ///
-    /// Automatically downsamples full-resolution inputs to `standardThumbnailDimension` (560px)
+    /// Automatically downsamples full-resolution inputs to `standardThumbnailDimension` (440px)
     /// off the main thread before encoding to prevent disk bloat and memory spikes.
     ///
     /// - Parameters:
@@ -127,13 +127,15 @@ extension MediaCacheManager {
         }
         Task(priority: .utility) { [weak self] in
             guard let self else { return }
-            let maxDim = max(image.size.width, image.size.height)
+            let pixelWidth = image.size.width * image.scale
+            let pixelHeight = image.size.height * image.scale
+            let maxDim = max(pixelWidth, pixelHeight)
             let thumbnailToSave: UIImage
             if maxDim > Self.standardThumbnailDimension {
                 let scale = Self.standardThumbnailDimension / maxDim
                 let targetSize = CGSize(
-                    width: max(1, (image.size.width * scale).rounded()),
-                    height: max(1, (image.size.height * scale).rounded())
+                    width: max(1, (pixelWidth * scale).rounded()),
+                    height: max(1, (pixelHeight * scale).rounded())
                 )
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1.0
@@ -144,9 +146,10 @@ extension MediaCacheManager {
             } else {
                 thumbnailToSave = image
             }
-            await self.saveThumbnailAsync(thumbnailToSave, for: key)
+            guard let encodedData = await Self.encodeThumbnailDataAsync(thumbnailToSave) else { return }
+            await self.saveThumbnailDataAsync(encodedData, for: key)
             for fallbackKey in ancestorFallbackKeys {
-                await self.saveThumbnailAsync(thumbnailToSave, for: fallbackKey)
+                await self.saveThumbnailDataAsync(encodedData, for: fallbackKey)
             }
             await MainActor.run {
                 FolderIconRevisionStore.shared.bump()
@@ -218,7 +221,7 @@ extension MediaCacheManager {
             legacyFolderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID)
         ]
         return keys.contains { key in
-            fileManager.fileExists(atPath: thumbnailsDirectory.appendingPathComponent("\(key).jpg").path)
+            hasThumbnail(for: key)
         }
     }
     #endif

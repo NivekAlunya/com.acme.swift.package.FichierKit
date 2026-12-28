@@ -4,7 +4,6 @@
 //
 
 import Foundation
-import Synchronization
 import Testing
 @testable import FichierKit
 
@@ -12,56 +11,126 @@ import Testing
 struct SMBResourceLoadingTaskTrackerTests {
     private final class Token: NSObject, Sendable {}
 
-    @Test("Out-of-order cancelTask before runTask prevents operation from starting")
-    func cancelBeforeRunPreventsExecution() async {
+    @Test("Out-of-order enqueueCancel before enqueueStart prevents operation from starting")
+    func cancelBeforeStartPreventsExecution() async {
         let tracker = SMBResourceLoadingTaskTracker()
         let token = Token()
-        let requestID = ObjectIdentifier(token)
-        let started = Mutex(false)
+        let box = SMBResourceLoadingRequestBox(token)
+        let started = FlagRecorder()
+        let rejected = FlagRecorder()
 
-        await tracker.cancelTask(for: requestID)
-        await tracker.runTask(for: requestID, isCancelled: false) {
-            started.withLock { $0 = true }
+        tracker.enqueueCancel(request: box)
+        tracker.enqueueStart(
+            request: box,
+            isCancelled: false,
+            onRejected: { await rejected.mark() },
+            operation: { await started.mark() }
+        )
+
+        for _ in 0..<50 {
+            if await rejected.wasCalled { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
-
-        try? await Task.sleep(for: .milliseconds(30))
-        #expect(started.withLock { $0 } == false)
+        #expect(await rejected.wasCalled)
+        #expect(!(await started.wasCalled))
     }
 
-    @Test("cancelTask cancels an active in-flight task")
+    @Test("enqueueCancel cancels only the matching active in-flight task")
     func cancelActiveTaskPropagatesCancellation() async {
         let tracker = SMBResourceLoadingTaskTracker()
-        let token = Token()
-        let requestID = ObjectIdentifier(token)
-        let sawCancellation = Mutex(false)
+        let boxA = SMBResourceLoadingRequestBox(Token())
+        let boxB = SMBResourceLoadingRequestBox(Token())
+        let startedA = FlagRecorder()
+        let sawCancellationA = FlagRecorder()
+        let completedB = FlagRecorder()
 
-        await tracker.runTask(for: requestID, isCancelled: false) {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(5))
+        tracker.enqueueStart(
+            request: boxA,
+            isCancelled: false,
+            onRejected: {},
+            operation: {
+                await startedA.mark()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                await sawCancellationA.mark()
             }
-            sawCancellation.withLock { $0 = true }
+        )
+        tracker.enqueueStart(
+            request: boxB,
+            isCancelled: false,
+            onRejected: {},
+            operation: {
+                try? await Task.sleep(for: .milliseconds(25))
+                if !Task.isCancelled {
+                    await completedB.mark()
+                }
+            }
+        )
+
+        for _ in 0..<50 {
+            if await startedA.wasCalled { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        tracker.enqueueCancel(request: boxA)
+
+        for _ in 0..<50 {
+            let isACancelled = await sawCancellationA.wasCalled
+            let isBCompleted = await completedB.wasCalled
+            if isACancelled && isBCompleted { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
 
-        try? await Task.sleep(for: .milliseconds(15))
-        await tracker.cancelTask(for: requestID)
-        try? await Task.sleep(for: .milliseconds(30))
-
-        #expect(sawCancellation.withLock { $0 } == true)
+        #expect(await sawCancellationA.wasCalled)
+        #expect(await completedB.wasCalled)
     }
 
-    @Test("cancelAll stops tracker and blocks subsequent runTask calls")
+    @Test("enqueueCancelAll stops tracker and rejects subsequent enqueueStart calls")
     func cancelAllStopsSubsequentTasks() async {
         let tracker = SMBResourceLoadingTaskTracker()
-        let token = Token()
-        let requestID = ObjectIdentifier(token)
-        let ranAfterStop = Mutex(false)
+        let box = SMBResourceLoadingRequestBox(Token())
+        let rejectedAfterStop = FlagRecorder()
+        let ranAfterStop = FlagRecorder()
 
-        await tracker.cancelAll()
-        await tracker.runTask(for: requestID, isCancelled: false) {
-            ranAfterStop.withLock { $0 = true }
+        tracker.enqueueCancelAll()
+        tracker.enqueueStart(
+            request: box,
+            isCancelled: false,
+            onRejected: { await rejectedAfterStop.mark() },
+            operation: { await ranAfterStop.mark() }
+        )
+
+        for _ in 0..<50 {
+            if await rejectedAfterStop.wasCalled { break }
+            try? await Task.sleep(for: .milliseconds(10))
         }
+        #expect(await rejectedAfterStop.wasCalled)
+        #expect(!(await ranAfterStop.wasCalled))
+    }
 
-        try? await Task.sleep(for: .milliseconds(30))
-        #expect(ranAfterStop.withLock { $0 } == false)
+    @Test("Deallocated cancellation refs are pruned so new objects are never wrongly rejected")
+    func prunesDeallocatedCancellationRefs() async {
+        let tracker = SMBResourceLoadingTaskTracker()
+        do {
+            let ephemeral = SMBResourceLoadingRequestBox(Token())
+            tracker.enqueueCancel(request: ephemeral)
+        }
+        let fresh = SMBResourceLoadingRequestBox(Token())
+        let ran = FlagRecorder()
+        let rejected = FlagRecorder()
+
+        tracker.enqueueStart(
+            request: fresh,
+            isCancelled: false,
+            onRejected: { await rejected.mark() },
+            operation: { await ran.mark() }
+        )
+
+        for _ in 0..<50 {
+            if await ran.wasCalled { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await ran.wasCalled)
+        #expect(!(await rejected.wasCalled))
     }
 }

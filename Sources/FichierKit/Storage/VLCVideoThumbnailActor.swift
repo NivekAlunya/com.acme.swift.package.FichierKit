@@ -35,7 +35,7 @@ public actor VLCVideoThumbnailActor {
     /// - Returns: Rendered `UIImage` frame, or `nil` on failure, timeout, or cancellation.
     public func generateThumbnail(
         from url: URL,
-        maxDimension: CGFloat = 560,
+        maxDimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         snapshotPosition: Float = 0.10,
         timeoutSeconds: Double = 6.0,
         snapshotTimeSeconds: Double? = nil,
@@ -131,7 +131,7 @@ public actor VLCVideoThumbnailActor {
 
     public func generateThumbnail(
         from url: URL,
-        maxDimension: CGFloat = 560,
+        maxDimension: CGFloat = MediaCacheManager.standardThumbnailDimension,
         snapshotPosition: Float = 0.10,
         timeoutSeconds: Double = 6.0,
         snapshotTimeSeconds: Double? = nil,

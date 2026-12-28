@@ -101,7 +101,7 @@ struct MediaCacheManagerTests {
     func saveAndLoadThumbnailAsync() async {
         let manager = MediaCacheManager()
         let key = "test-thumb-\(UUID().uuidString)"
-        let targetURL = manager.thumbnailsDirectory.appendingPathComponent("\(key).jpg")
+        let targetURL = manager.thumbnailsDirectory.appendingPathComponent("\(key).\(MediaCacheManager.thumbnailFileExtension)")
         defer { try? FileManager.default.removeItem(at: targetURL) }
 
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
@@ -148,7 +148,7 @@ struct MediaCacheManagerTests {
             isVideo: false,
             connectionID: connID
         )
-        let targetURL = MediaCacheManager.shared.thumbnailsDirectory.appendingPathComponent("\(diskKey).jpg")
+        let targetURL = MediaCacheManager.shared.thumbnailsDirectory.appendingPathComponent("\(diskKey).\(MediaCacheManager.thumbnailFileExtension)")
         defer { try? FileManager.default.removeItem(at: targetURL) }
 
         let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
@@ -175,17 +175,18 @@ struct MediaCacheManagerTests {
         let manager = MediaCacheManager()
         let modDate = Date(timeIntervalSince1970: 1_750_000_000)
 
-        let pathKey560 = manager.thumbnailKey(for: "Photos", path: "/pic.jpg", dimension: 560)
+        let standardDim = MediaCacheManager.standardThumbnailDimension
+        let pathKeyStandard = manager.thumbnailKey(for: "Photos", path: "/pic.jpg", dimension: standardDim)
         let pathKey800 = manager.thumbnailKey(for: "Photos", path: "/pic.jpg", dimension: 800)
-        #expect(pathKey560 != pathKey800)
+        #expect(pathKeyStandard != pathKey800)
 
-        let fpKey560 = manager.thumbnailKey(
+        let fpKeyStandard = manager.thumbnailKey(
             for: "Photos",
             path: "/pic.jpg",
             name: "pic.jpg",
             size: 1024,
             modifiedDate: modDate,
-            dimension: 560
+            dimension: standardDim
         )
         let fpKey800 = manager.thumbnailKey(
             for: "Photos",
@@ -195,11 +196,11 @@ struct MediaCacheManagerTests {
             modifiedDate: modDate,
             dimension: 800
         )
-        #expect(fpKey560 != fpKey800)
+        #expect(fpKeyStandard != fpKey800)
 
-        let url560 = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: 560)
+        let urlStandard = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: standardDim)
         let url800 = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: 800)
-        #expect(url560 != url800)
+        #expect(urlStandard != url800)
     }
     #endif
 }

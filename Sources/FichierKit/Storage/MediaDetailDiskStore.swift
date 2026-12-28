@@ -13,6 +13,7 @@ public actor MediaDetailDiskStore {
 
     private let fileURL: URL
     private var pendingSaveTask: Task<Void, Never>?
+    private var pendingSnapshot: [String: String]?
 
     public init(fileURL: URL? = nil) {
         if let fileURL {
@@ -54,20 +55,35 @@ public actor MediaDetailDiskStore {
             .appendingPathComponent("details.json")
     }
 
-    /// Schedules a debounced atomic write of the detail dictionary to disk.
+    /// Schedules a non-starving coalesced atomic write of the latest detail snapshot to disk.
     public func scheduleSave(_ snapshot: [String: String]) {
-        pendingSaveTask?.cancel()
+        pendingSnapshot = snapshot
+        guard pendingSaveTask == nil else { return }
         pendingSaveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            self.writeSnapshot(snapshot)
+            let latest = self.pendingSnapshot
+            self.pendingSaveTask = nil
+            self.pendingSnapshot = nil
+            if let latest {
+                self.writeSnapshot(latest)
+            }
         }
+    }
+
+    /// Cancels any scheduled write and atomically persists `snapshot` immediately.
+    public func writeNow(_ snapshot: [String: String]) {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        pendingSnapshot = nil
+        writeSnapshot(snapshot)
     }
 
     /// Removes the persisted detail file and cancels any pending write.
     public func clear() {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
+        pendingSnapshot = nil
         try? FileManager.default.removeItem(at: fileURL)
     }
 
