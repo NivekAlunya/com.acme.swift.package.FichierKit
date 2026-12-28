@@ -11,17 +11,17 @@ public enum MediaFormatHelper: Sendable {
     /// without invoking Foundation `FormatStyle` / ICU per scroll cell.
     public static func formatByteCount(_ bytes: Int64) -> String {
         guard bytes > 0 else { return "0 B" }
-        let value = Double(bytes)
-        if value < 1_000 {
+        // Advance to the next unit before rounding would otherwise emit "1000 KB" / "1000.0 MB" / "1000.00 GB".
+        if bytes < 1_000 {
             return "\(bytes) B"
-        } else if value < 1_000_000 {
-            return String(format: "%.0f KB", value / 1_000)
-        } else if value < 1_000_000_000 {
-            return String(format: "%.1f MB", value / 1_000_000)
-        } else if value < 1_000_000_000_000 {
-            return String(format: "%.2f GB", value / 1_000_000_000)
+        } else if bytes < 999_500 {
+            return String(format: "%.0f KB", Double(bytes) / 1_000)
+        } else if bytes < 999_950_000 {
+            return String(format: "%.1f MB", Double(bytes) / 1_000_000)
+        } else if bytes < 999_995_000_000 {
+            return String(format: "%.2f GB", Double(bytes) / 1_000_000_000)
         } else {
-            return String(format: "%.2f TB", value / 1_000_000_000_000)
+            return String(format: "%.2f TB", Double(bytes) / 1_000_000_000_000)
         }
     }
 

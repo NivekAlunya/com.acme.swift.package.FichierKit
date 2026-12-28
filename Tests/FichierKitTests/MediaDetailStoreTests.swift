@@ -72,6 +72,23 @@ struct MediaDetailStoreTests {
         #expect(MediaFormatHelper.formatPageCount(12) == "12 pages")
     }
 
+    @Test("Format byte counts and unit rollover boundaries accurately")
+    func testFormatByteCountBoundaries() {
+        #expect(MediaFormatHelper.formatByteCount(-10) == "0 B")
+        #expect(MediaFormatHelper.formatByteCount(0) == "0 B")
+        #expect(MediaFormatHelper.formatByteCount(999) == "999 B")
+        #expect(MediaFormatHelper.formatByteCount(1_000) == "1 KB")
+        #expect(MediaFormatHelper.formatByteCount(999_499) == "999 KB")
+        #expect(MediaFormatHelper.formatByteCount(999_500) == "1.0 MB")
+        #expect(MediaFormatHelper.formatByteCount(1_000_000) == "1.0 MB")
+        #expect(MediaFormatHelper.formatByteCount(999_949_999) == "999.9 MB")
+        #expect(MediaFormatHelper.formatByteCount(999_950_000) == "1.00 GB")
+        #expect(MediaFormatHelper.formatByteCount(1_000_000_000) == "1.00 GB")
+        #expect(MediaFormatHelper.formatByteCount(999_994_999_999) == "999.99 GB")
+        #expect(MediaFormatHelper.formatByteCount(999_995_000_000) == "1.00 TB")
+        #expect(MediaFormatHelper.formatByteCount(1_500_000_000_000) == "1.50 TB")
+    }
+
     @Test("MediaDetailStore synchronous caching and registration")
     @MainActor
     func testMediaDetailStoreCache() {
