@@ -520,5 +520,61 @@ struct MediaDetailStoreTests {
         #expect(reloaded.cachedDetail(for: item) == "05:00")
     }
 
+    @Test("Extended image header fallback uses readMediaRange without re-reading initial 64 KB")
+    @MainActor
+    func testExtendedImageHeaderUsesRangeRead() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_range_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 16), format: format).image { ctx in
+            UIColor.systemRed.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 16))
+        }
+        let baseJPEG = try #require(image.jpegData(compressionQuality: 0.9))
+        #expect(baseJPEG.count > 2)
+
+        // Insert two 40 KB COM segments after SOI (FF D8) so SOF0 sits beyond the 64 KB initial prefix.
+        var paddedJPEG = Data(baseJPEG.prefix(2))
+        let commentPayload = Data(repeating: 0x20, count: 40_000)
+        let segmentLength = UInt16(commentPayload.count + 2).bigEndian
+        let lengthBytes = withUnsafeBytes(of: segmentLength) { Data($0) }
+        for _ in 0..<2 {
+            paddedJPEG.append(contentsOf: [0xFF, 0xFE])
+            paddedJPEG.append(lengthBytes)
+            paddedJPEG.append(commentPayload)
+        }
+        paddedJPEG.append(baseJPEG.dropFirst(2))
+
+        let server = SavedSMBConnection(host: "192.168.1.52", username: "kevin", lastConnected: Date())
+        let client = RecordingMockSMBClient(fileData: ["Photos/big_exif.jpg": paddedJPEG])
+        let sharesSource = SharesMediaSource(server: server, client: client)
+        let resolver = DefaultMediaSourceResolver()
+        await resolver.register(source: sharesSource)
+
+        let item = MediaSourceItem(
+            id: "\(server.id)|Photos::big_exif.jpg",
+            name: "big_exif.jpg",
+            path: "big_exif.jpg",
+            type: .image,
+            size: Int64(paddedJPEG.count),
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_000),
+            sourceID: server.id,
+            smbShare: "Photos",
+            smbPath: "big_exif.jpg"
+        )
+
+        let store = MediaDetailStore(diskFileURL: tempURL)
+        let resolved = await store.resolveDetail(for: item, resolver: resolver)
+        #expect(resolved == "32 × 16")
+        #expect(client.readFileDataCalls.count == 1)
+        #expect(client.readFileDataCalls.first?.maxBytes == 65_536)
+        #expect(client.readMediaRangeCalls.count == 1)
+        #expect(client.readMediaRangeCalls.first?.offset == 65_536)
+        #expect(client.readMediaRangeCalls.first?.length == 196_608)
+    }
+
     #endif
 }
