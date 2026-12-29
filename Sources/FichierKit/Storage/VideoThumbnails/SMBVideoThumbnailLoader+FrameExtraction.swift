@@ -87,7 +87,6 @@ extension SMBVideoThumbnailLoader {
                 maxDimension: request.maxDimension,
                 timeoutSeconds: timeoutSeconds,
                 itemID: request.itemID,
-                sourceItem: request.sourceItem,
                 sampleAttempt: sampleAttempt,
                 onAbort: {
                     delegate.cancelAll()
@@ -106,19 +105,12 @@ extension SMBVideoThumbnailLoader {
 
     nonisolated static func registerResolvedDuration(
         _ durationSeconds: Double,
-        itemID: String?,
-        sourceItem: MediaSourceItem?
+        itemID: String?
     ) {
         let formatted = MediaFormatHelper.formatDuration(durationSeconds)
-        guard !formatted.isEmpty else { return }
-        if let sourceItem {
-            Task { @MainActor in
-                MediaDetailStore.shared.registerAndPersistDetail(formatted, for: sourceItem)
-            }
-        } else if let itemID {
-            Task { @MainActor in
-                MediaDetailStore.shared.registerDetail(formatted, for: itemID)
-            }
+        guard !formatted.isEmpty, let itemID else { return }
+        Task { @MainActor in
+            MediaDetailStore.shared.registerDetail(formatted, for: itemID)
         }
     }
 
@@ -128,9 +120,7 @@ extension SMBVideoThumbnailLoader {
         share: String,
         path: String,
         maxDimension: CGFloat,
-        sampleAttempt: Int = 0,
-        itemID: String? = nil,
-        sourceItem: MediaSourceItem? = nil
+        sampleAttempt: Int = 0
     ) async -> UIImage? {
         guard !Task.isCancelled, let server else { return nil }
         guard let smbURL = VLCPlaybackOptions.makeSMBURL(
@@ -146,21 +136,11 @@ extension SMBVideoThumbnailLoader {
             password: password
         )
 
-        let onDurationResolved: (@Sendable (Double) -> Void)?
-        if itemID != nil || sourceItem != nil {
-            onDurationResolved = { durationSeconds in
-                Self.registerResolvedDuration(durationSeconds, itemID: itemID, sourceItem: sourceItem)
-            }
-        } else {
-            onDurationResolved = nil
-        }
-
         return await extractWithVLC(
             from: smbURL,
             maxDimension: maxDimension,
             sampleAttempt: sampleAttempt,
-            options: options,
-            onDurationResolved: onDurationResolved
+            options: options
         )
     }
 
@@ -169,7 +149,6 @@ extension SMBVideoThumbnailLoader {
         maxDimension: CGFloat,
         timeoutSeconds: Double,
         itemID: String? = nil,
-        sourceItem: MediaSourceItem? = nil,
         sampleAttempt: Int = 0,
         onAbort: (@Sendable () -> Void)? = nil
     ) async -> UIImage? {
@@ -183,7 +162,6 @@ extension SMBVideoThumbnailLoader {
                 asset: asset,
                 maxDimension: maxDimension,
                 itemID: itemID,
-                sourceItem: sourceItem,
                 sampleAttempt: sampleAttempt
             )
         }
@@ -193,7 +171,6 @@ extension SMBVideoThumbnailLoader {
         asset: AVURLAsset,
         maxDimension: CGFloat,
         itemID: String? = nil,
-        sourceItem: MediaSourceItem? = nil,
         sampleAttempt: Int = 0
     ) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
@@ -201,8 +178,8 @@ extension SMBVideoThumbnailLoader {
         let durationSeconds = try? await asset.load(.duration).seconds
         guard !Task.isCancelled else { return nil }
 
-        if let durationSeconds, durationSeconds > 0, itemID != nil || sourceItem != nil {
-            Self.registerResolvedDuration(durationSeconds, itemID: itemID, sourceItem: sourceItem)
+        if let durationSeconds, durationSeconds > 0, let itemID {
+            Self.registerResolvedDuration(durationSeconds, itemID: itemID)
         }
 
         let (targetTime, toleranceBefore, toleranceAfter) = resolveSampleTiming(
@@ -304,8 +281,7 @@ extension SMBVideoThumbnailLoader {
         from url: URL,
         maxDimension: CGFloat,
         sampleAttempt: Int = 0,
-        options: VLCPlaybackOptions? = nil,
-        onDurationResolved: (@Sendable (Double) -> Void)? = nil
+        options: VLCPlaybackOptions? = nil
     ) async -> UIImage? {
         guard !Task.isCancelled else { return nil }
 
@@ -317,8 +293,7 @@ extension SMBVideoThumbnailLoader {
             maxDimension: maxDimension,
             snapshotPosition: snapshotPosition,
             timeoutSeconds: 6.0,
-            options: options,
-            onDurationResolved: onDurationResolved
+            options: options
         ) {
             return thumb
         }
@@ -330,8 +305,7 @@ extension SMBVideoThumbnailLoader {
             maxDimension: maxDimension,
             snapshotPosition: 0.0,
             timeoutSeconds: 4.0,
-            options: options,
-            onDurationResolved: onDurationResolved
+            options: options
         )
     }
 }
