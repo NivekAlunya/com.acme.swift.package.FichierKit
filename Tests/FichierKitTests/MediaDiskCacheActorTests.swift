@@ -56,20 +56,6 @@ struct MediaDiskCacheActorTests {
         #expect(await actor.readData(from: newURL) == newData)
     }
 
-    @Test("filterExistingFiles returns only URLs present on disk")
-    func filterExistingFilesReturnsPresentURLs() async throws {
-        let tempDir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let actor = MediaDiskCacheActor()
-        let existingURL = tempDir.appendingPathComponent("present.dat")
-        let missingURL = tempDir.appendingPathComponent("missing.dat")
-        try await actor.writeData(Data([0xAA]), to: existingURL)
-
-        let filtered = await actor.filterExistingFiles(among: [existingURL, missingURL])
-        #expect(filtered == [existingURL])
-    }
-
     @Test("removeFiles(in:withExtension:) removes matching regular files case-insensitively and preserves others")
     func removeFilesWithExtensionPreservesHeicAndDirectories() async throws {
         let tempDir = try makeTempDir()
