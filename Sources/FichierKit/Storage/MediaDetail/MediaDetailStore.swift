@@ -221,7 +221,7 @@ public final class MediaDetailStore {
 
         let itemID = item.id
         let coordinator = taskCoordinator
-        let task = await coordinator.task(for: itemID) { [weak self] in
+        let (token, task) = await coordinator.task(for: itemID) { [weak self] in
             guard let self else { return nil }
             return await self.performResolution(for: item, resolver: resolver)
         }
@@ -230,11 +230,11 @@ public final class MediaDetailStore {
             await task.value
         } onCancel: {
             Task {
-                await coordinator.cancelSubscriber(for: itemID)
+                await coordinator.cancelSubscriber(for: itemID, token: token)
             }
         }
 
-        await coordinator.finish(for: itemID)
+        await coordinator.finish(for: itemID, token: token)
 
         if let result, !result.isEmpty {
             registerAndPersistDetail(result, for: item)
@@ -364,21 +364,42 @@ public final class MediaDetailStore {
         }
 
         if SupportedMediaTypes.isImage(extension: ext) {
-            // Read first 64 KB prefix: sufficient for EXIF header metadata
-            let prefix: Data
+            // Read initial 64 KB prefix; if EXIF/ICC/XMP headers exceed it, append only the next 192 KB via range read.
+            let initialLimit: Int64 = 65_536
+            let extendedDelta: Int = 196_608
+            var prefix: Data
             do {
                 prefix = try await sharesSource.client.readFileData(
                     share: share,
                     path: path,
-                    maxBytes: 65536
+                    maxBytes: initialLimit
                 )
             } catch {
                 logw("Failed to read image header prefix for \(FichierKitLog.redacted(path)): \(error.localizedDescription)")
                 return nil
             }
-            guard !prefix.isEmpty else { return nil }
+            guard !prefix.isEmpty, !Task.isCancelled else { return nil }
+            if let dimensions = await Self.parsePrefixImageDimensions(data: prefix) {
+                return dimensions
+            }
 
-            return await Self.parsePrefixImageDimensions(data: prefix)
+            let mayHaveMoreBytes = Int64(prefix.count) == initialLimit && (item.size == 0 || item.size > initialLimit)
+            guard mayHaveMoreBytes, !Task.isCancelled else { return nil }
+
+            do {
+                let extra = try await sharesSource.client.readMediaRange(
+                    share: share,
+                    path: path,
+                    offset: Int64(prefix.count),
+                    length: extendedDelta
+                )
+                guard !extra.isEmpty, !Task.isCancelled else { return nil }
+                prefix.append(extra)
+                return await Self.parsePrefixImageDimensions(data: prefix)
+            } catch {
+                logw("Failed to read extended image header for \(FichierKitLog.redacted(path)): \(error.localizedDescription)")
+                return nil
+            }
         } else if (SupportedMediaTypes.isVideo(extension: ext) && !SupportedMediaTypes.isExtendedVideo(extension: ext))
             || SupportedMediaTypes.isNativeAudio(extension: ext) {
             // Fast AVURLAsset probe over SMBAVAssetResourceLoaderDelegate with 6.0s timeout
