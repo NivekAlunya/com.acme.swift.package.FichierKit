@@ -7,24 +7,16 @@
 import Foundation
 
 /// Actor persisting resolved media detail strings (durations, resolutions, page counts)
-/// to disk with debounced atomic writes so folder re-entries avoid re-probing over SMB.
+/// to disk with atomic writes so folder re-entries avoid re-probing over SMB.
+///
+/// Write coalescing is owned by `MediaDetailStore`; this actor only serializes the file I/O.
 public actor MediaDetailDiskStore {
     public static let maxPersistedEntries = 5000
 
     private let fileURL: URL
-    private var pendingSaveTask: Task<Void, Never>?
-    private var pendingSnapshot: [String: String]?
 
     public init(fileURL: URL? = nil) {
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            self.fileURL = cachesDir
-                .appendingPathComponent("MediaDetails", isDirectory: true)
-                .appendingPathComponent("details.json")
-        }
+        self.fileURL = fileURL ?? Self.defaultFileURL()
     }
 
     /// Computes a path-independent persistence key from item metadata when available,
@@ -55,49 +47,19 @@ public actor MediaDetailDiskStore {
             .appendingPathComponent("details.json")
     }
 
-    /// Schedules a non-starving coalesced atomic write of the latest detail snapshot to disk.
-    public func scheduleSave(_ snapshot: [String: String]) {
-        pendingSnapshot = snapshot
-        guard pendingSaveTask == nil else { return }
-        pendingSaveTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            let latest = self.pendingSnapshot
-            self.pendingSaveTask = nil
-            self.pendingSnapshot = nil
-            if let latest {
-                self.writeSnapshot(latest)
-            }
-        }
-    }
-
-    /// Cancels any scheduled write and atomically persists `snapshot` immediately.
+    /// Atomically persists `snapshot`, trimming it to `maxPersistedEntries`.
     public func writeNow(_ snapshot: [String: String]) {
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
-        pendingSnapshot = nil
-        writeSnapshot(snapshot)
-    }
-
-    /// Removes the persisted detail file and cancels any pending write.
-    public func clear() {
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
-        pendingSnapshot = nil
-        try? FileManager.default.removeItem(at: fileURL)
-    }
-
-    private func writeSnapshot(_ snapshot: [String: String]) {
-        var bounded = snapshot
-        if bounded.count > Self.maxPersistedEntries {
-            let excess = bounded.count - Self.maxPersistedEntries
-            for key in bounded.keys.prefix(excess) {
-                bounded.removeValue(forKey: key)
-            }
-        }
+        let bounded = snapshot.count > Self.maxPersistedEntries
+            ? Dictionary(uniqueKeysWithValues: snapshot.prefix(Self.maxPersistedEntries).map { ($0.key, $0.value) })
+            : snapshot
         let directory = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(bounded) else { return }
         try? data.write(to: fileURL, options: [.atomic])
+    }
+
+    /// Removes the persisted detail file.
+    public func clear() {
+        try? FileManager.default.removeItem(at: fileURL)
     }
 }

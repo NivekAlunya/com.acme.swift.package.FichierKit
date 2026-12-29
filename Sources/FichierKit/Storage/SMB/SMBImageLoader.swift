@@ -98,42 +98,58 @@ public actor SMBImageLoader {
 
         do {
             return try await downloadLimiter.withPermit {
-                guard !Task.isCancelled else { return nil as UIImage? }
-                if let cached = await self.cachedThumbnail(forKey: cacheKey) {
-                    return cached
-                }
-
-                let data: Data
-                do {
-                    data = try await sharesSource.client.readFileData(
-                        share: share,
-                        path: path,
-                        maxBytes: self.maxThumbnailDownloadBytes
-                    )
-                } catch {
-                    loge("Failed to read thumbnail data for \(FichierKitLog.redacted(share))/\(FichierKitLog.redacted(path)): \(error.localizedDescription)")
-                    return nil
-                }
-
-                guard !Task.isCancelled, !data.isEmpty else { return nil }
-                let decoded = await Self.decodeDownsampledImageAsync(from: data, maxPixelSize: maxPixelSize)
-                guard !Task.isCancelled, let decoded else {
-                    if !Task.isCancelled {
-                        logw("Failed to decode downsampled image from \(data.count) bytes for \(FichierKitLog.redacted(path))")
-                    }
-                    return nil
-                }
-
-                await self.storeThumbnail(decoded, forKey: cacheKey)
-                Task(priority: .utility) {
-                    await MediaCacheManager.shared.saveThumbnailAsync(decoded, for: diskKey)
-                }
-                return decoded
+                await self.fetchAndStoreThumbnail(
+                    sharesSource: sharesSource,
+                    location: (share: share, path: path),
+                    maxPixelSize: maxPixelSize,
+                    cacheKey: cacheKey,
+                    diskKey: diskKey
+                )
             }
         } catch {
             loge("Thumbnail permit acquisition failed for \(FichierKitLog.redacted(path)): \(error.localizedDescription)")
             return nil
         }
+    }
+
+    private func fetchAndStoreThumbnail(
+        sharesSource: SharesMediaSource,
+        location: (share: String, path: String),
+        maxPixelSize: CGFloat,
+        cacheKey: String,
+        diskKey: String
+    ) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        if let cached = cachedThumbnail(forKey: cacheKey) {
+            return cached
+        }
+
+        let data: Data
+        do {
+            data = try await sharesSource.client.readFileData(
+                share: location.share,
+                path: location.path,
+                maxBytes: maxThumbnailDownloadBytes
+            )
+        } catch {
+            loge("Failed to read thumbnail data for \(FichierKitLog.redacted(location.share))/\(FichierKitLog.redacted(location.path)): \(error.localizedDescription)")
+            return nil
+        }
+
+        guard !Task.isCancelled, !data.isEmpty else { return nil }
+        let decoded = await Self.decodeDownsampledImageAsync(from: data, maxPixelSize: maxPixelSize)
+        guard !Task.isCancelled, let decoded else {
+            if !Task.isCancelled {
+                logw("Failed to decode downsampled image from \(data.count) bytes for \(FichierKitLog.redacted(location.path))")
+            }
+            return nil
+        }
+
+        storeThumbnail(decoded, forKey: cacheKey)
+        Task(priority: .utility) {
+            await MediaCacheManager.shared.saveThumbnailAsync(decoded, for: diskKey)
+        }
+        return decoded
     }
 
     private func cachedThumbnail(forKey key: String) -> UIImage? {
@@ -157,18 +173,17 @@ public actor SMBImageLoader {
             return true
         }
         let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
-        return MediaCacheManager.shared
-            .thumbnailURLs(
-                for: share,
-                path: normalizedPath,
-                name: resolvedName,
-                size: fileSize,
-                modifiedDate: modifiedDate,
-                isVideo: false,
-                dimension: maxPixelSize,
-                connectionID: sourceID
-            )
-            .contains { FileManager.default.fileExists(atPath: $0.path) }
+        let thumbnailURL = MediaCacheManager.shared.thumbnailFileURL(
+            for: share,
+            path: normalizedPath,
+            name: resolvedName,
+            size: fileSize,
+            modifiedDate: modifiedDate,
+            isVideo: false,
+            dimension: maxPixelSize,
+            connectionID: sourceID
+        )
+        return FileManager.default.fileExists(atPath: thumbnailURL.path)
     }
 
     /// Checks if a thumbnail is already cached in memory or on disk for a local file URL.
@@ -179,9 +194,8 @@ public actor SMBImageLoader {
         if cachedThumbnail(forKey: cacheKey) != nil {
             return true
         }
-        return MediaCacheManager.shared
-            .thumbnailURLs(for: "", path: standardizedPath, dimension: maxPixelSize)
-            .contains { FileManager.default.fileExists(atPath: $0.path) }
+        let thumbnailURL = MediaCacheManager.shared.thumbnailFileURL(for: "", path: standardizedPath, dimension: maxPixelSize)
+        return FileManager.default.fileExists(atPath: thumbnailURL.path)
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {

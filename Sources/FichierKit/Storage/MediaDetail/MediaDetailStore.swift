@@ -36,20 +36,6 @@ public final class MediaDetailStore {
         return c
     }()
 
-    /// Fast numeric cache for parsed pixel resolution keyed by item ID.
-    private let parsedResolutionCache: NSCache<NSString, NSNumber> = {
-        let c = NSCache<NSString, NSNumber>()
-        c.countLimit = 2000
-        return c
-    }()
-
-    /// Fast numeric cache for parsed video duration in seconds keyed by item ID.
-    private let parsedDurationCache: NSCache<NSString, NSNumber> = {
-        let c = NSCache<NSString, NSNumber>()
-        c.countLimit = 2000
-        return c
-    }()
-
     /// Coordinates concurrent in-flight detail extraction tasks with subscriber-aware cancellation.
     private let taskCoordinator = MediaDetailTaskCoordinator()
 
@@ -123,7 +109,7 @@ public final class MediaDetailStore {
         }
         let diskKey = MediaDetailDiskStore.persistenceKey(for: item)
         if let persisted = persistedDetails[diskKey] {
-            registerDetail(persisted, for: item.id)
+            cache.setObject(persisted as NSString, forKey: item.id as NSString)
             return persisted
         }
         return nil
@@ -131,68 +117,29 @@ public final class MediaDetailStore {
 
     /// Returns the pixel resolution (width * height) if resolved and cached for the item ID.
     public func resolution(for itemID: String) -> Int? {
-        let key = itemID as NSString
-        if let num = parsedResolutionCache.object(forKey: key) {
-            return num.intValue
-        }
-        if let (w, h) = dimensions(for: itemID), w > 0, h > 0 {
-            let (res, overflow) = w.multipliedReportingOverflow(by: h)
-            guard !overflow else { return nil }
-            parsedResolutionCache.setObject(NSNumber(value: res), forKey: key)
-            return res
-        }
-        return nil
+        guard let (w, h) = dimensions(for: itemID), w > 0, h > 0 else { return nil }
+        let (res, overflow) = w.multipliedReportingOverflow(by: h)
+        return overflow ? nil : res
     }
 
     /// Returns the pixel width and height if resolved and cached for the item ID.
     public func dimensions(for itemID: String) -> (width: Int, height: Int)? {
-        if let cached = cachedDetail(for: itemID) {
-            return MediaFormatHelper.parseDimensions(cached)
-        }
-        return nil
+        cachedDetail(for: itemID).flatMap(MediaFormatHelper.parseDimensions)
     }
 
     /// Returns the duration in seconds if resolved and cached for the item ID.
     public func duration(for itemID: String) -> Double? {
-        let key = itemID as NSString
-        if let num = parsedDurationCache.object(forKey: key) {
-            return num.doubleValue
-        }
-        if let cached = cachedDetail(for: itemID),
-           let parsed = MediaFormatHelper.parseDuration(cached) {
-            parsedDurationCache.setObject(NSNumber(value: parsed), forKey: key)
-            return parsed
-        }
-        return nil
+        cachedDetail(for: itemID).flatMap(MediaFormatHelper.parseDuration)
     }
 
     /// Stores a resolved media detail descriptor in the in-memory cache and notifies observers only on change.
     public func registerDetail(_ detail: String, for itemID: String) {
         guard !detail.isEmpty else { return }
-        let previous = cache.object(forKey: itemID as NSString) as String?
-        populateMemoryCache(detail, for: itemID)
+        let key = itemID as NSString
+        let previous = cache.object(forKey: key) as String?
+        cache.setObject(detail as NSString, forKey: key)
         if previous != detail {
             revision &+= 1
-        }
-    }
-
-    private func populateMemoryCache(_ detail: String, for itemID: String) {
-        let key = itemID as NSString
-        cache.setObject(detail as NSString, forKey: key)
-        if let (w, h) = MediaFormatHelper.parseDimensions(detail), w > 0, h > 0 {
-            let (res, overflow) = w.multipliedReportingOverflow(by: h)
-            if !overflow {
-                parsedResolutionCache.setObject(NSNumber(value: res), forKey: key)
-            } else {
-                parsedResolutionCache.removeObject(forKey: key)
-            }
-        } else {
-            parsedResolutionCache.removeObject(forKey: key)
-        }
-        if let dur = MediaFormatHelper.parseDuration(detail), dur > 0 {
-            parsedDurationCache.setObject(NSNumber(value: dur), forKey: key)
-        } else {
-            parsedDurationCache.removeObject(forKey: key)
         }
     }
 
@@ -245,8 +192,6 @@ public final class MediaDetailStore {
         pendingDiskSaveTask = nil
         hasPendingDiskSave = false
         cache.removeAllObjects()
-        parsedResolutionCache.removeAllObjects()
-        parsedDurationCache.removeAllObjects()
         persistedDetails.removeAll()
         persistedKeyOrder.removeAll()
         failedKeys.removeAll()
@@ -293,13 +238,20 @@ public final class MediaDetailStore {
 
         if let result, !result.isEmpty {
             registerAndPersistDetail(result, for: item)
-        } else if !Task.isCancelled, !isPlaybackActive {
+        } else if !Task.isCancelled, !isPlaybackActive, !shouldSkipFailureSuppression(for: item) {
             failedKeys.insert(diskKey)
         }
 
         return result
     }
 
+    /// Transient or resolver-dependent SMB items should remain retryable rather than poisoned for the entire session.
+    private func shouldSkipFailureSuppression(for item: MediaSourceItem) -> Bool {
+        if item.localURL != nil || item.phAssetIdentifier != nil {
+            return false
+        }
+        return item.smbShare != nil && item.smbPath != nil
+    }
     // MARK: - Internal Resolution Logic
 
     private func performResolution(

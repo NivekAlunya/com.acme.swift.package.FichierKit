@@ -26,14 +26,7 @@ extension MediaCacheManager {
         return Int64.max
     }
     
-    /// Cleans up any orphaned partial download files (`.part`) older than the given duration (default 1 hour).
-    public func cleanOrphanedPartFiles(olderThan seconds: TimeInterval = 3600) {
-        Task { [diskActor, videosDirectory, documentsDirectory] in
-            await diskActor.cleanOrphanedPartFiles(in: [videosDirectory, documentsDirectory], olderThan: seconds)
-        }
-    }
-    
-    /// Performs a full disk cache maintenance pass, purging partial downloads and enforcing dynamic capacity ceilings.
+    /// Performs a full disk cache maintenance pass, purging stale partial downloads (handled by eviction) and enforcing dynamic capacity ceilings.
     ///
     /// - Parameter protecting: Set of URLs (such as currently playing videos) that must not be evicted.
     public func performMaintenanceSweep(protecting: Set<URL> = []) {
@@ -52,8 +45,6 @@ extension MediaCacheManager {
         let thumbLimit: Int64 = isLowDiskSpace ? 100_000_000 : 300_000_000
         
         // Each step is independent, so cancellation (e.g. background time expiring) can stop between them.
-        guard !Task.isCancelled else { return }
-        await diskActor.cleanOrphanedPartFiles(in: [videosDirectory, documentsDirectory])
         guard !Task.isCancelled else { return }
         await diskActor.evictFilesIfNeeded(in: videosDirectory, limitBytes: videoLimit, keeping: protecting)
         guard !Task.isCancelled else { return }
@@ -84,13 +75,6 @@ extension MediaCacheManager {
     public func evictDocumentsIfNeeded(limitBytes: Int64 = 1_000_000_000, keeping protectedURLs: Set<URL> = []) {
         Task { [diskActor, documentsDirectory] in
             await diskActor.evictFilesIfNeeded(in: documentsDirectory, limitBytes: limitBytes, keeping: protectedURLs)
-        }
-    }
-    
-    /// Evicts oldest cached thumbnails if aggregate thumbnail cache exceeds `limitBytes` (default 300 MB).
-    public func evictThumbnailsIfNeeded(limitBytes: Int64 = 300_000_000) {
-        Task { [diskActor, thumbnailsDirectory] in
-            await diskActor.evictFilesIfNeeded(in: thumbnailsDirectory, limitBytes: limitBytes)
         }
     }
     

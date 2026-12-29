@@ -37,17 +37,6 @@ extension MediaCacheManager {
         )
     }
 
-    /// Legacy single-slot folder icon key for migration.
-    public func legacyFolderIconKey(shareName: String, folderPath: String, connectionID: String = "") -> String {
-        let normalized = Self.normalizedFolderPath(folderPath)
-        return cacheKey(
-            for: shareName,
-            path: "\(normalized)_foldericon_v1",
-            dimension: Self.standardThumbnailDimension,
-            connectionID: connectionID
-        )
-    }
-
     /// Cache key for a fallback folder icon propagated from a nested subfolder.
     public func subfolderFallbackFolderIconKey(
         shareName: String,
@@ -179,11 +168,6 @@ extension MediaCacheManager {
             connectionID: connectionID,
             isVideo: true
         )
-        let legacyKey = legacyFolderIconKey(
-            shareName: shareName,
-            folderPath: folderPath,
-            connectionID: connectionID
-        )
         let subfolderFallbackKey = subfolderFallbackFolderIconKey(
             shareName: shareName,
             folderPath: folderPath,
@@ -202,12 +186,7 @@ extension MediaCacheManager {
                 return videoIcon
             }
             guard !Task.isCancelled else { return nil }
-            // Priority 3: Legacy fallback
-            if let legacyIcon = self.getThumbnail(for: legacyKey) {
-                return legacyIcon
-            }
-            guard !Task.isCancelled else { return nil }
-            // Priority 4: Last generated subfolder fallback
+            // Priority 3: Last generated subfolder fallback
             return self.getThumbnail(for: subfolderFallbackKey)
         }.value
     }
@@ -217,8 +196,7 @@ extension MediaCacheManager {
         let parentFolder = Self.parentFolderPath(of: childPath)
         let keys = [
             folderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID, isVideo: false),
-            folderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID, isVideo: true),
-            legacyFolderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID)
+            folderIconKey(shareName: shareName, folderPath: parentFolder, connectionID: connectionID, isVideo: true)
         ]
         return keys.contains { key in
             hasThumbnail(for: key)

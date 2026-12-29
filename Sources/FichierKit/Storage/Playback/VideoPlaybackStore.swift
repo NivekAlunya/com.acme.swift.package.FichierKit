@@ -40,12 +40,6 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     /// Storage key in `UserDefaults` storing v2 encoded records.
     private let storageKey = "SMBVideoPlaybackRecords_v2"
 
-    /// Legacy storage key used for one-time v1 position migration.
-    private let legacyKey = "SMBVideoPlaybackPositions_v1"
-
-    /// Legacy storage key used for tvOS v1 positions.
-    private let tvLegacyKey = "FichierTV_VideoResumePositions_v1"
-
     /// Storage key in `UserDefaults` storing per-item preferred playback engines.
     private let enginePreferenceStorageKey = "SMBVideoPreferredEngine_v1"
 
@@ -55,9 +49,9 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     /// User defaults database instance backing storage.
     private let userDefaults: UserDefaults
 
-    // MARK: - Initialization & Migration
+    // MARK: - Initialization
 
-    /// Initializes the store and performs startup data sanitation and legacy v1 migration.
+    /// Initializes the store and loads persisted playback records and engine preferences.
     ///
     /// - Parameters:
     ///   - userDefaults: Target `UserDefaults` suite for persistence. Defaults to `.standard`.
@@ -70,31 +64,20 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
     }
 
     private func loadRecordsFromStorage() {
-        if let data = userDefaults.data(forKey: storageKey) {
-            do {
-                let decoded = try JSONDecoder().decode([String: VideoPlaybackRecord].self, from: data)
-                let sanitized = sanitizeDecodedRecords(decoded)
-                self.records = sanitized
-                for (id, record) in sanitized where record.duration > 0 {
-                    MediaDetailStore.shared.registerDetail(MediaFormatHelper.formatDuration(record.duration), for: id)
-                }
-                if sanitized != decoded {
-                    persist()
-                }
-            } catch {
-                loge("Failed to decode video playback records from storage: \(error.localizedDescription)")
+        guard let data = userDefaults.data(forKey: storageKey) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([String: VideoPlaybackRecord].self, from: data)
+            let sanitized = sanitizeDecodedRecords(decoded)
+            self.records = sanitized
+            for (id, record) in sanitized where record.duration > 0 {
+                MediaDetailStore.shared.registerDetail(MediaFormatHelper.formatDuration(record.duration), for: id)
             }
-        } else if let legacyData = userDefaults.data(forKey: legacyKey) {
-            do {
-                let legacyPositions = try JSONDecoder().decode([String: Double].self, from: legacyData)
-                self.records = migrateLegacyV1Positions(legacyPositions)
+            if sanitized != decoded {
                 persist()
-            } catch {
-                loge("Failed to decode legacy video playback records: \(error.localizedDescription)")
             }
+        } catch {
+            loge("Failed to decode video playback records from storage: \(error.localizedDescription)")
         }
-
-        migrateTVLegacyPositions()
     }
 
     private func sanitizeDecodedRecords(
@@ -111,25 +94,6 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
                 return rec
             }
             return nil
-        }
-    }
-
-    private func migrateLegacyV1Positions(_ legacy: [String: Double]) -> [String: VideoPlaybackRecord] {
-        legacy.compactMapValues { pos in
-            guard pos >= 3.0 else { return nil }
-            return VideoPlaybackRecord(position: pos, duration: 0, isFinished: false)
-        }
-    }
-
-    private func migrateTVLegacyPositions() {
-        guard let tvPositions = userDefaults.dictionary(forKey: tvLegacyKey) as? [String: Double] else { return }
-        var hadNewRecords = false
-        for (id, pos) in tvPositions where pos >= 3.0 && self.records[id] == nil {
-            self.records[id] = VideoPlaybackRecord(position: pos, duration: 0, isFinished: false)
-            hadNewRecords = true
-        }
-        if hadNewRecords {
-            persist()
         }
     }
 
@@ -195,7 +159,8 @@ public final class VideoPlaybackStore: VideoPlaybackStoreProtocol {
         let isNearEnd = duration > 15.0 ? (seconds >= duration - 4.0) : (duration > 0 && seconds >= duration - 1.5)
         let isHighPercentage = duration > 0 ? (seconds / duration >= 0.90) : false
 
-        if duration > 0 {
+        let previousDuration = liveRecords[id]?.duration ?? records[id]?.duration
+        if duration > 0, previousDuration != duration || MediaDetailStore.shared.cachedDetail(for: id) == nil {
             MediaDetailStore.shared.registerDetail(MediaFormatHelper.formatDuration(duration), for: id)
         }
 

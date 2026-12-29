@@ -307,17 +307,16 @@ struct MediaDetailStoreTests {
         #expect(MediaDetailDiskStore.persistenceKey(for: original) == MediaDetailDiskStore.persistenceKey(for: moved))
 
         let writer = MediaDetailDiskStore(fileURL: tempURL)
-        await writer.scheduleSave([MediaDetailDiskStore.persistenceKey(for: original): "12:34"])
-        try? await Task.sleep(for: .milliseconds(650))
+        await writer.writeNow([MediaDetailDiskStore.persistenceKey(for: original): "12:34"])
 
         let reloadedStore = MediaDetailStore(diskFileURL: tempURL)
         #expect(reloadedStore.cachedDetail(for: moved) == "12:34")
     }
 
     #if canImport(UIKit)
-    @Test("Items skipped during active playback are not blacklisted in failedKeys")
+    @Test("Items skipped during active playback are not excluded from retry in failedKeys")
     @MainActor
-    func testPlaybackActiveDoesNotBlacklistItem() async throws {
+    func testPlaybackActiveDoesNotSuppressRetry() async throws {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("media_details_playback_\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -356,6 +355,114 @@ struct MediaDetailStoreTests {
         store.setPlaybackActive(false)
         let resolved = await store.resolveDetail(for: item, resolver: resolver)
         #expect(resolved == "24 × 24")
+    }
+    @Test("cachedDetail promotes disk hits to memory without incrementing revision")
+    @MainActor
+    func testCachedDetailDiskHitDoesNotBumpRevision() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_rev_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let item = MediaSourceItem(
+            id: "conn-1|Share::clip.mp4",
+            name: "clip.mp4",
+            path: "clip.mp4",
+            type: .video,
+            size: 500_000,
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_000),
+            sourceID: "conn-1",
+            smbShare: "Share",
+            smbPath: "clip.mp4"
+        )
+        let writer = MediaDetailDiskStore(fileURL: tempURL)
+        await writer.writeNow([MediaDetailDiskStore.persistenceKey(for: item): "04:20"])
+
+        let store = MediaDetailStore(diskFileURL: tempURL)
+        let initialRevision = store.revision
+
+        #expect(store.cachedDetail(for: item) == "04:20")
+        #expect(store.revision == initialRevision)
+        #expect(store.cachedDetail(for: item.id) == "04:20")
+    }
+
+    @Test("registerAndPersistDetail persists via debounced save and survives reload")
+    @MainActor
+    func testRegisterAndPersistDetailSurvivesReload() async {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_persist_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let item = MediaSourceItem(
+            id: "conn-1|Share::movie.mkv",
+            name: "movie.mkv",
+            path: "movie.mkv",
+            type: .video,
+            size: 9_999_999,
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_123),
+            sourceID: "conn-1",
+            smbShare: "Share",
+            smbPath: "movie.mkv"
+        )
+
+        let store = MediaDetailStore(diskFileURL: tempURL)
+        store.registerAndPersistDetail("1:23:45", for: item)
+        #expect(store.cachedDetail(for: item.id) == "1:23:45")
+
+        // Wait for the default 800ms store coalesce delay to flush to disk.
+        var persisted = false
+        for _ in 0..<40 {
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                persisted = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(persisted)
+
+        let reloaded = MediaDetailStore(diskFileURL: tempURL)
+        #expect(reloaded.cachedDetail(for: item) == "1:23:45")
+    }
+
+    @Test("Transient SMB failures are not blacklisted in failedKeys")
+    @MainActor
+    func testTransientSMBFailureRemainsRetryable() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media_details_retry_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 15), format: format).image { ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 30, height: 15))
+        }
+        let pngData = try #require(image.pngData())
+
+        let server = SavedSMBConnection(host: "192.168.1.51", username: "kevin", lastConnected: Date())
+        let client = RecordingMockSMBClient()
+        let sharesSource = SharesMediaSource(server: server, client: client)
+        let resolver = DefaultMediaSourceResolver()
+        await resolver.register(source: sharesSource)
+
+        let item = MediaSourceItem(
+            id: "\(server.id)|Photos::transient.png",
+            name: "transient.png",
+            path: "transient.png",
+            type: .image,
+            size: Int64(pngData.count),
+            modifiedDate: Date(timeIntervalSince1970: 1_750_000_000),
+            sourceID: server.id,
+            smbShare: "Photos",
+            smbPath: "transient.png"
+        )
+
+        let store = MediaDetailStore(diskFileURL: tempURL)
+        let firstAttempt = await store.resolveDetail(for: item, resolver: resolver)
+        #expect(firstAttempt == nil)
+
+        client.setFileData(pngData, for: "Photos/transient.png")
+        let secondAttempt = await store.resolveDetail(for: item, resolver: resolver)
+        #expect(secondAttempt == "30 × 15")
     }
     @Test("Continuous registerAndPersistDetail bursts flush within persistDelay without starvation")
     @MainActor
@@ -413,19 +520,5 @@ struct MediaDetailStoreTests {
         #expect(reloaded.cachedDetail(for: item) == "05:00")
     }
 
-    @Test("MediaDetailDiskStore.scheduleSave coalesces and persists the latest snapshot")
-    func testDiskStoreScheduleSaveWritesLatestSnapshot() async {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("media_details_latest_\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        let diskStore = MediaDetailDiskStore(fileURL: tempURL)
-        await diskStore.scheduleSave(["k": "first"])
-        await diskStore.scheduleSave(["k": "latest"])
-        try? await Task.sleep(for: .milliseconds(650))
-
-        let snapshot = MediaDetailDiskStore.loadSnapshot(from: tempURL)
-        #expect(snapshot["k"] == "latest")
-    }
     #endif
 }

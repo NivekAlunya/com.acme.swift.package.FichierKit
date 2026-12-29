@@ -212,18 +212,17 @@ public actor SMBVideoThumbnailLoader {
             return true
         }
         let resolvedName = fileName ?? (normalizedPath as NSString).lastPathComponent
-        return MediaCacheManager.shared
-            .thumbnailURLs(
-                for: share,
-                path: normalizedPath,
-                name: resolvedName,
-                size: fileSize,
-                modifiedDate: modifiedDate,
-                isVideo: true,
-                dimension: maxDimension,
-                connectionID: sourceID
-            )
-            .contains { FileManager.default.fileExists(atPath: $0.path) }
+        let thumbnailURL = MediaCacheManager.shared.thumbnailFileURL(
+            for: share,
+            path: normalizedPath,
+            name: resolvedName,
+            size: fileSize,
+            modifiedDate: modifiedDate,
+            isVideo: true,
+            dimension: maxDimension,
+            connectionID: sourceID
+        )
+        return FileManager.default.fileExists(atPath: thumbnailURL.path)
     }
 
     /// Checks if a thumbnail is already cached in memory or on disk for a local video file URL.
@@ -234,9 +233,8 @@ public actor SMBVideoThumbnailLoader {
         if cachedThumbnail(forKey: cacheKey) != nil {
             return true
         }
-        return MediaCacheManager.shared
-            .thumbnailURLs(for: "", path: standardizedPath, dimension: maxDimension)
-            .contains { FileManager.default.fileExists(atPath: $0.path) }
+        let thumbnailURL = MediaCacheManager.shared.thumbnailFileURL(for: "", path: standardizedPath, dimension: maxDimension)
+        return FileManager.default.fileExists(atPath: thumbnailURL.path)
     }
 
     private func storeThumbnail(_ image: UIImage, forKey key: String) {
@@ -342,295 +340,6 @@ public actor SMBVideoThumbnailLoader {
         )
     }
 
-    // MARK: - Frame Extraction Pipeline
-
-    private nonisolated static func canonicalDimension(for targetSize: CGSize) -> CGFloat {
-        let requested = max(targetSize.width, targetSize.height)
-        return requested > standardMaxDimension ? min(800, requested) : standardMaxDimension
-    }
-
-    private nonisolated static func fileExtension(fileName: String, fallbackPath: String) -> String {
-        let ext = (fileName as NSString).pathExtension.lowercased()
-        if !ext.isEmpty {
-            return ext
-        }
-        return (fallbackPath as NSString).pathExtension.lowercased()
-    }
-
-    private nonisolated static func extractLocalThumbnail(
-        from url: URL,
-        fileExtension: String,
-        maxDimension: CGFloat,
-        itemID: String? = nil
-    ) async -> UIImage? {
-        guard !Task.isCancelled else { return nil }
-
-        if SupportedMediaTypes.isExtendedVideo(extension: fileExtension) {
-            if let vlcImage = await extractWithVLC(from: url, maxDimension: maxDimension) {
-                return vlcImage
-            }
-            guard !Task.isCancelled else { return nil }
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
-            return await extractWithAVFoundation(asset: asset, maxDimension: maxDimension, timeoutSeconds: 8.0, itemID: itemID)
-        } else {
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
-            if let avImage = await extractWithAVFoundation(asset: asset, maxDimension: maxDimension, timeoutSeconds: 5.0, itemID: itemID) {
-                return avImage
-            }
-            guard !Task.isCancelled else { return nil }
-            return await extractWithVLC(from: url, maxDimension: maxDimension)
-        }
-    }
-
-    private nonisolated static func extractWithSMBAVFoundation(
-        client: any SMBClientProtocol,
-        request: SMBVideoThumbnailRequest,
-        timeoutSeconds: Double,
-        sampleAttempt: Int = 0,
-        onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
-    ) async -> UIImage? {
-        guard !Task.isCancelled, request.fileSize > 0 else { return nil }
-
-        let streamURL = SMBAVAssetResourceLoaderDelegate.makeStreamURL(fileName: request.fileName)
-        let delegate = SMBAVAssetResourceLoaderDelegate(
-            client: client,
-            share: request.share,
-            path: request.path,
-            fileName: request.fileName,
-            fileSize: request.fileSize
-        )
-        let asset = AVURLAsset(url: streamURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
-        asset.resourceLoader.setDelegate(delegate, queue: FichierResourceLoaderQueue.shared)
-        await onRegisterCancel? {
-            delegate.cancelAll()
-            asset.cancelLoading()
-        }
-
-        defer {
-            delegate.cancelAll()
-            asset.cancelLoading()
-            asset.resourceLoader.setDelegate(nil, queue: nil)
-        }
-
-        let result = await withTaskCancellationHandler {
-            await extractWithAVFoundation(
-                asset: asset,
-                maxDimension: request.maxDimension,
-                timeoutSeconds: timeoutSeconds,
-                itemID: request.itemID,
-                sampleAttempt: sampleAttempt,
-                onAbort: {
-                    delegate.cancelAll()
-                    asset.cancelLoading()
-                }
-            )
-        } onCancel: {
-            delegate.cancelAll()
-            asset.cancelLoading()
-        }
-        await onRegisterCancel?(nil)
-        // AVURLAsset only holds the resource-loader delegate weakly; keep delegate alive until extraction finishes.
-        withExtendedLifetime(delegate) {}
-        return result
-    }
-
-    private nonisolated static func extractWithDirectSMBVLC(
-        server: SavedSMBConnection?,
-        password: String,
-        share: String,
-        path: String,
-        maxDimension: CGFloat,
-        sampleAttempt: Int = 0
-    ) async -> UIImage? {
-        guard !Task.isCancelled, let server else { return nil }
-        guard let smbURL = VLCPlaybackOptions.makeSMBURL(
-            host: server.host,
-            share: share,
-            relativePath: path
-        ) else {
-            return nil
-        }
-
-        let options = VLCPlaybackOptions(
-            username: server.username,
-            password: password
-        )
-
-        return await extractWithVLC(
-            from: smbURL,
-            maxDimension: maxDimension,
-            sampleAttempt: sampleAttempt,
-            options: options
-        )
-    }
-
-    private nonisolated static func extractWithAVFoundation(
-        asset: AVURLAsset,
-        maxDimension: CGFloat,
-        timeoutSeconds: Double,
-        itemID: String? = nil,
-        sampleAttempt: Int = 0,
-        onAbort: (@Sendable () -> Void)? = nil
-    ) async -> UIImage? {
-        guard !Task.isCancelled else { return nil }
-
-        // Race the extraction against a timeout: AVFoundation can hang indefinitely on files it
-        // cannot parse over a custom loader. The first child to finish wins and the other is
-        // cancelled. `onAbort` additionally cancels in-flight SMB reads so the socket is freed.
-        return await cancelAVWithTimeout(timeoutSeconds: timeoutSeconds, onAbort: onAbort) {
-            await renderAVAssetFrame(
-                asset: asset,
-                maxDimension: maxDimension,
-                itemID: itemID,
-                sampleAttempt: sampleAttempt
-            )
-        }
-    }
-
-    private nonisolated static func renderAVAssetFrame(
-        asset: AVURLAsset,
-        maxDimension: CGFloat,
-        itemID: String? = nil,
-        sampleAttempt: Int = 0
-    ) async -> UIImage? {
-        guard !Task.isCancelled else { return nil }
-
-        let durationSeconds = try? await asset.load(.duration).seconds
-        guard !Task.isCancelled else { return nil }
-
-        if let durationSeconds, durationSeconds > 0, let itemID {
-            let durFormatted = MediaFormatHelper.formatDuration(durationSeconds)
-            Task { @MainActor in
-                MediaDetailStore.shared.registerDetail(durFormatted, for: itemID)
-            }
-        }
-
-        let (targetTime, toleranceBefore, toleranceAfter) = resolveSampleTiming(
-            durationSeconds: durationSeconds,
-            sampleAttempt: sampleAttempt
-        )
-
-        let sendableGenerator = SendableAVAssetImageGenerator(asset: asset)
-        let generator = sendableGenerator.generator
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
-        generator.requestedTimeToleranceBefore = toleranceBefore
-        generator.requestedTimeToleranceAfter = toleranceAfter
-
-        if let (cgImage, _) = await withTaskCancellationHandler(operation: {
-            try? await generator.image(at: targetTime)
-        }, onCancel: {
-            sendableGenerator.cancelAll()
-        }) {
-            return UIImage(cgImage: cgImage)
-        }
-
-        guard !Task.isCancelled, targetTime > .zero else {
-            return nil
-        }
-
-        // Fallback when the preferred time cannot be decoded (e.g. file shorter than reported):
-        // accept any nearby keyframe at the very start.
-        generator.requestedTimeToleranceBefore = .positiveInfinity
-        generator.requestedTimeToleranceAfter = .positiveInfinity
-        if let (cgImage, _) = await withTaskCancellationHandler(operation: {
-            try? await generator.image(at: .zero)
-        }, onCancel: {
-            sendableGenerator.cancelAll()
-        }) {
-            return UIImage(cgImage: cgImage)
-        }
-
-        return nil
-    }
-
-    /// Picks the frame to sample and asymmetric tolerances: tight `before` tolerance prevents
-    /// snapping back to black intro keyframes at `t = 0`, while generous `after` tolerance lets
-    /// AVFoundation snap forward to a nearby keyframe quickly.
-    ///
-    /// On manual retry (`sampleAttempt > 0`), cycles across 25% / 50% / 75% / 10% of the video
-    /// so tapping "Retry Preview" on a black scene samples a different part of the video.
-    private nonisolated static func resolveSampleTiming(
-        durationSeconds: Double?,
-        sampleAttempt: Int = 0
-    ) -> (CMTime, CMTime, CMTime) {
-        if sampleAttempt > 0 {
-            let fractions = [0.25, 0.50, 0.75, 0.10]
-            let fraction = fractions[(sampleAttempt - 1) % fractions.count]
-            if let durationSeconds, durationSeconds.isFinite, !durationSeconds.isNaN, durationSeconds > 1.0 {
-                let targetSeconds = max(1.0, min(durationSeconds - 0.5, durationSeconds * fraction))
-                let beforeSeconds = min(1.5, targetSeconds * 0.25)
-                return (
-                    CMTime(seconds: targetSeconds, preferredTimescale: 600),
-                    CMTime(seconds: beforeSeconds, preferredTimescale: 600),
-                    CMTime(seconds: 3.0, preferredTimescale: 600)
-                )
-            }
-            let fallbackTargets = [25.0, 45.0, 5.0, 10.0]
-            let targetSeconds = fallbackTargets[(sampleAttempt - 1) % fallbackTargets.count]
-            return (
-                CMTime(seconds: targetSeconds, preferredTimescale: 600),
-                CMTime(seconds: 1.5, preferredTimescale: 600),
-                CMTime(seconds: 3.0, preferredTimescale: 600)
-            )
-        }
-
-        guard let durationSeconds, durationSeconds.isFinite, !durationSeconds.isNaN, durationSeconds > 0 else {
-            return (
-                CMTime(seconds: 30.0, preferredTimescale: 600),
-                CMTime(seconds: 1.5, preferredTimescale: 600),
-                CMTime(seconds: 3.0, preferredTimescale: 600)
-            )
-        }
-
-        if durationSeconds >= 60.0 {
-            return (
-                CMTime(seconds: 30.0, preferredTimescale: 600),
-                CMTime(seconds: 1.5, preferredTimescale: 600),
-                CMTime(seconds: 3.0, preferredTimescale: 600)
-            )
-        } else if durationSeconds > 1.0 {
-            return (
-                CMTime(seconds: 1.0, preferredTimescale: 600),
-                CMTime(seconds: 0.5, preferredTimescale: 600),
-                CMTime(seconds: 2.0, preferredTimescale: 600)
-            )
-        } else {
-            return (.zero, .positiveInfinity, .positiveInfinity)
-        }
-    }
-
-    private nonisolated static func extractWithVLC(
-        from url: URL,
-        maxDimension: CGFloat,
-        sampleAttempt: Int = 0,
-        options: VLCPlaybackOptions? = nil
-    ) async -> UIImage? {
-        guard !Task.isCancelled else { return nil }
-
-        let vlcPositions: [Float] = [0.10, 0.25, 0.50, 0.75]
-        let snapshotPosition = sampleAttempt > 0 ? vlcPositions[sampleAttempt % vlcPositions.count] : 0.10
-
-        if let thumb = await VLCVideoThumbnailActor.shared.generateThumbnail(
-            from: url,
-            maxDimension: maxDimension,
-            snapshotPosition: snapshotPosition,
-            timeoutSeconds: 6.0,
-            options: options
-        ) {
-            return thumb
-        }
-
-        guard !Task.isCancelled else { return nil }
-
-        return await VLCVideoThumbnailActor.shared.generateThumbnail(
-            from: url,
-            maxDimension: maxDimension,
-            snapshotPosition: 0.0,
-            timeoutSeconds: 4.0,
-            options: options
-        )
-    }
     #else
     public func loadThumbnail(
         sourceID: String,

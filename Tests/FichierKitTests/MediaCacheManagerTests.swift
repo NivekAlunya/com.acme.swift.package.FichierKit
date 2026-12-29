@@ -84,7 +84,7 @@ struct MediaCacheManagerTests {
         )
         #expect(datelessA != datelessB)
 
-        let urls = manager.thumbnailURLs(
+        let url = manager.thumbnailFileURL(
             for: "Photos",
             path: "/Archive/2026/pic.jpg",
             name: "pic.jpg",
@@ -93,7 +93,7 @@ struct MediaCacheManagerTests {
             isVideo: false,
             connectionID: "conn-1"
         )
-        #expect(urls.count == 1)
+        #expect(url.pathExtension == MediaCacheManager.thumbnailFileExtension)
     }
 
     #if canImport(UIKit)
@@ -170,7 +170,7 @@ struct MediaCacheManagerTests {
         #expect(found)
     }
 
-    @Test("thumbnailKey and thumbnailURLs respect custom dimension")
+    @Test("thumbnailKey and thumbnailFileURL respect custom dimension")
     func thumbnailKeyAndURLsRespectDimension() {
         let manager = MediaCacheManager()
         let modDate = Date(timeIntervalSince1970: 1_750_000_000)
@@ -198,8 +198,8 @@ struct MediaCacheManagerTests {
         )
         #expect(fpKeyStandard != fpKey800)
 
-        let urlStandard = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: standardDim)
-        let url800 = manager.thumbnailURLs(for: "Photos", path: "/pic.jpg", dimension: 800)
+        let urlStandard = manager.thumbnailFileURL(for: "Photos", path: "/pic.jpg", dimension: standardDim)
+        let url800 = manager.thumbnailFileURL(for: "Photos", path: "/pic.jpg", dimension: 800)
         #expect(urlStandard != url800)
     }
     #endif
