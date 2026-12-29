@@ -408,7 +408,7 @@ struct MediaDetailStoreTests {
         store.registerAndPersistDetail("1:23:45", for: item)
         #expect(store.cachedDetail(for: item.id) == "1:23:45")
 
-        // Wait for the 300ms store debounce + 500ms disk actor debounce.
+        // Wait for the default 800ms store coalesce delay to flush to disk.
         var persisted = false
         for _ in 0..<40 {
             if FileManager.default.fileExists(atPath: tempURL.path) {

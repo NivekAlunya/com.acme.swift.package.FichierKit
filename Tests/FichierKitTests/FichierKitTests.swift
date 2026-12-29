@@ -112,11 +112,12 @@ struct FichierKitTests {
     }
 
     @Test("Verify DefaultSlideshowSettingsStore Persistence")
-    func testSlideshowSettingsStore() {
+    func testSlideshowSettingsStore() throws {
         let suiteName = "FichierKitTests_Slideshow_\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = DefaultSlideshowSettingsStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let store = DefaultSlideshowSettingsStore(userDefaults: defaults)
         #expect(store.loadInterval() == 4.0)
         #expect(store.loadTransitionStyle() == .slide)
 
@@ -128,11 +129,12 @@ struct FichierKitTests {
     }
 
     @Test("Verify DefaultMediaSortPreferenceStore Per-Source Persistence")
-    func testMediaSortPreferenceStore() {
+    func testMediaSortPreferenceStore() throws {
         let suiteName = "FichierKitTests_Sort_\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = DefaultMediaSortPreferenceStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let store = DefaultMediaSortPreferenceStore(userDefaults: defaults)
         #expect(store.preference(for: "photos") == nil)
 
         let pref = MediaSortPreference(key: .size, order: .descending)
@@ -142,11 +144,12 @@ struct FichierKitTests {
     }
 
     @Test("Verify DefaultMediaLayoutPreferenceStore Per-Source Persistence")
-    func testMediaLayoutPreferenceStore() {
+    func testMediaLayoutPreferenceStore() throws {
         let suiteName = "FichierKitTests_Layout_\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = DefaultMediaLayoutPreferenceStore(userDefaults: UserDefaults(suiteName: suiteName)!)
+        let store = DefaultMediaLayoutPreferenceStore(userDefaults: defaults)
         #expect(store.layout(for: "smb://server1") == nil)
 
         store.saveLayout(.grid, for: "smb://server1")

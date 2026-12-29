@@ -101,13 +101,22 @@ public actor MediaDiskCacheActor {
     /// - Parameter directories: Target cache directories.
     /// - Returns: Total size in bytes.
     public func calculateTotalSize(in directories: [URL]) -> Int64 {
-        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey]
-        return directories
-            .compactMap { fileManager.enumerator(at: $0, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) }
-            .flatMap { $0.compactMap { $0 as? URL } }
-            .compactMap { try? $0.resourceValues(forKeys: keys) }
-            .filter { $0.isRegularFile == true }
-            .reduce(into: Int64(0)) { total, values in total += Int64(values.fileSize ?? 0) }
+        let keys: [URLResourceKey] = [.fileSizeKey, .isRegularFileKey]
+        let keySet = Set(keys)
+        var total: Int64 = 0
+        for dir in directories {
+            guard let enumerator = fileManager.enumerator(
+                at: dir,
+                includingPropertiesForKeys: keys,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let fileURL as URL in enumerator {
+                guard let values = try? fileURL.resourceValues(forKeys: keySet),
+                      values.isRegularFile == true else { continue }
+                total += Int64(values.fileSize ?? 0)
+            }
+        }
+        return total
     }
     
     /// Evicts oldest modified files (FIFO) within a directory until total size falls below `limitBytes`.
@@ -124,6 +133,7 @@ public actor MediaDiskCacheActor {
         ) else { return }
 
         let now = Date()
+        let normalizedProtectedURLs = Self.normalizeProtectedURLs(protectedURLs)
         var files: [(url: URL, size: Int64, date: Date)] = []
         var totalSize: Int64 = 0
 
@@ -133,7 +143,7 @@ public actor MediaDiskCacheActor {
             let fileSize = Int64(size)
             let date = values.contentModificationDate ?? Date.distantPast
             if fileURL.pathExtension == "part" {
-                removeStalePartFile(at: fileURL, modified: date, now: now, protectedURLs: protectedURLs)
+                removeStalePartFile(at: fileURL, modified: date, now: now, normalizedProtectedURLs: normalizedProtectedURLs)
                 continue
             }
             totalSize += fileSize
@@ -141,11 +151,11 @@ public actor MediaDiskCacheActor {
         }
 
         guard totalSize > limitBytes else { return }
-        evictOldestFiles(files, totalSize: totalSize, limitBytes: limitBytes, keeping: protectedURLs)
+        evictOldestFiles(files, totalSize: totalSize, limitBytes: limitBytes, keeping: normalizedProtectedURLs)
     }
 
-    private func removeStalePartFile(at fileURL: URL, modified date: Date, now: Date, protectedURLs: Set<URL>) {
-        guard !Self.isProtected(fileURL, in: protectedURLs), now.timeIntervalSince(date) > 3600 else { return }
+    private func removeStalePartFile(at fileURL: URL, modified date: Date, now: Date, normalizedProtectedURLs: Set<URL>) {
+        guard !Self.isProtected(fileURL, in: normalizedProtectedURLs), now.timeIntervalSince(date) > 3600 else { return }
         do {
             try fileManager.removeItem(at: fileURL)
         } catch {
@@ -157,13 +167,13 @@ public actor MediaDiskCacheActor {
         _ files: [(url: URL, size: Int64, date: Date)],
         totalSize: Int64,
         limitBytes: Int64,
-        keeping protectedURLs: Set<URL>
+        keeping normalizedProtectedURLs: Set<URL>
     ) {
         var remainingSize = totalSize
         // Sort oldest first (FIFO eviction)
         for file in files.sorted(by: { $0.date < $1.date }) {
             if remainingSize <= limitBytes { break }
-            if Self.isProtected(file.url, in: protectedURLs) { continue }
+            if Self.isProtected(file.url, in: normalizedProtectedURLs) { continue }
             do {
                 try fileManager.removeItem(at: file.url)
                 remainingSize -= file.size
@@ -204,8 +214,9 @@ public actor MediaDiskCacheActor {
         let attributes: [FileAttributeKey: Any] = [
             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
         ]
+        let normalizedProtectedURLs = Self.normalizeProtectedURLs(protectedURLs)
         for dir in directories {
-            if protectedURLs.isEmpty {
+            if normalizedProtectedURLs.isEmpty {
                 do {
                     try fileManager.removeItem(at: dir)
                 } catch {
@@ -213,7 +224,7 @@ public actor MediaDiskCacheActor {
                 }
             } else {
                 if let enumerator = fileManager.enumerator(at: dir, includingPropertiesForKeys: nil) {
-                    for case let fileURL as URL in enumerator where !Self.isProtected(fileURL, in: protectedURLs) {
+                    for case let fileURL as URL in enumerator where !Self.isProtected(fileURL, in: normalizedProtectedURLs) {
                         do {
                             try fileManager.removeItem(at: fileURL)
                         } catch {
@@ -230,11 +241,20 @@ public actor MediaDiskCacheActor {
         }
     }
 
-    /// Compares URLs after resolving symlinks so `/var/...` and `/private/var/...` spellings of the same file match.
-    private static func isProtected(_ url: URL, in protectedURLs: Set<URL>) -> Bool {
-        guard !protectedURLs.isEmpty else { return false }
-        if protectedURLs.contains(url) { return true }
-        let resolved = url.resolvingSymlinksInPath()
-        return protectedURLs.contains { $0.resolvingSymlinksInPath() == resolved }
+    /// Pre-resolves symlinks once per sweep so `/var/...` and `/private/var/...` spellings match in O(1).
+    private static func normalizeProtectedURLs(_ protectedURLs: Set<URL>) -> Set<URL> {
+        guard !protectedURLs.isEmpty else { return [] }
+        var normalized = protectedURLs
+        for url in protectedURLs {
+            normalized.insert(url.resolvingSymlinksInPath())
+        }
+        return normalized
+    }
+
+    /// Compares URLs against a pre-normalized set so `/var/...` and `/private/var/...` spellings match.
+    private static func isProtected(_ url: URL, in normalizedProtectedURLs: Set<URL>) -> Bool {
+        guard !normalizedProtectedURLs.isEmpty else { return false }
+        return normalizedProtectedURLs.contains(url)
+            || normalizedProtectedURLs.contains(url.resolvingSymlinksInPath())
     }
 }

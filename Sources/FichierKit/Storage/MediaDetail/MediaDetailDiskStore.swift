@@ -49,7 +49,9 @@ public actor MediaDetailDiskStore {
 
     /// Atomically persists `snapshot`, trimming it to `maxPersistedEntries`.
     public func writeNow(_ snapshot: [String: String]) {
-        let bounded = Dictionary(uniqueKeysWithValues: snapshot.prefix(Self.maxPersistedEntries).map { ($0.key, $0.value) })
+        let bounded = snapshot.count > Self.maxPersistedEntries
+            ? Dictionary(uniqueKeysWithValues: snapshot.prefix(Self.maxPersistedEntries).map { ($0.key, $0.value) })
+            : snapshot
         let directory = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(bounded) else { return }
