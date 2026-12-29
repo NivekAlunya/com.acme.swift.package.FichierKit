@@ -23,6 +23,7 @@ public final class VLCVideoThumbnailSession: NSObject {
     #if canImport(VLCKit)
     private var thumbnailer: VLCMediaThumbnailer?
     #endif
+    private var onDurationResolved: (@Sendable (Double) -> Void)?
     private var didComplete: Bool = false
 
     public init(sessionID: UUID, owner: VLCVideoThumbnailActor) {
@@ -37,9 +38,11 @@ public final class VLCVideoThumbnailSession: NSObject {
         maxDimension: CGFloat,
         snapshotPosition: Float,
         snapshotTimeSeconds: Double? = nil,
-        options: VLCPlaybackOptions? = nil
+        options: VLCPlaybackOptions? = nil,
+        onDurationResolved: (@Sendable (Double) -> Void)? = nil
     ) {
         guard !didComplete else { return }
+        self.onDurationResolved = onDurationResolved
 
         #if canImport(VLCKit)
         guard let media = VLCMedia(url: url) else {
@@ -83,6 +86,7 @@ public final class VLCVideoThumbnailSession: NSObject {
     /// Cancels any active VLC thumbnailer task and releases references immediately.
     public func cancel() {
         didComplete = true
+        onDurationResolved = nil
         #if canImport(VLCKit)
         thumbnailer?.cancel()
         thumbnailer = nil
@@ -94,13 +98,20 @@ public final class VLCVideoThumbnailSession: NSObject {
         guard !didComplete else { return }
         didComplete = true
 
-        let id = sessionID
-        let currentOwner = owner
-        owner = nil
+        let durationCallback = onDurationResolved
+        onDurationResolved = nil
         #if canImport(VLCKit)
+        if image != nil, let lengthMs = thumbnailer?.media.length.intValue, lengthMs > 0 {
+            let durationSeconds = Double(lengthMs) / 1000.0
+            durationCallback?(durationSeconds)
+        }
         thumbnailer?.cancel()
         thumbnailer = nil
         #endif
+
+        let id = sessionID
+        let currentOwner = owner
+        owner = nil
 
         Task {
             await currentOwner?.handleSessionCompletion(id: id, image: image)

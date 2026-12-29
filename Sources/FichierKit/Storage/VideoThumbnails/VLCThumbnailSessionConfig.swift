@@ -6,4 +6,5 @@ struct VLCThumbnailSessionConfig: Sendable {
     let timeoutSeconds: Double
     let snapshotTimeSeconds: Double?
     let options: VLCPlaybackOptions?
+    let onDurationResolved: (@Sendable (Double) -> Void)?
 }

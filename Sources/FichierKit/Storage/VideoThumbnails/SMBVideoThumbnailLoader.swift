@@ -110,6 +110,19 @@ public actor SMBVideoThumbnailLoader {
             return nil
         }
 
+        let sourceItem = itemID.map { resolvedID in
+            MediaSourceItem(
+                id: resolvedID,
+                name: fileName,
+                path: normalizedPath,
+                type: .video,
+                size: fileSize,
+                modifiedDate: modifiedDate,
+                sourceID: sourceID,
+                smbShare: share,
+                smbPath: normalizedPath
+            )
+        }
         let request = SMBVideoThumbnailRequest(
             share: share,
             path: path,
@@ -117,7 +130,8 @@ public actor SMBVideoThumbnailLoader {
             fileSize: fileSize,
             maxDimension: maxDimension,
             cacheKey: cacheKey,
-            itemID: itemID
+            itemID: itemID,
+            sourceItem: sourceItem
         )
         let image = await fetchSMBThumbnail(sharesSource: sharesSource, request: request)
 
@@ -282,6 +296,7 @@ public actor SMBVideoThumbnailLoader {
                 fileSize: resolvedSize,
                 maxDimension: request.maxDimension,
                 itemID: request.itemID,
+                sourceItem: request.sourceItem,
                 onRegisterCancel: { [weak self] cancel in
                     await self?.setActiveSMBExtractionCancel(cancel)
                 }
@@ -303,6 +318,7 @@ public actor SMBVideoThumbnailLoader {
         fileSize: Int64,
         maxDimension: CGFloat = standardMaxDimension,
         itemID: String? = nil,
+        sourceItem: MediaSourceItem? = nil,
         sampleAttempt: Int = 0,
         preferVLC: Bool = false,
         onRegisterCancel: (@Sendable ((@Sendable () -> Void)?) async -> Void)? = nil
@@ -317,7 +333,8 @@ public actor SMBVideoThumbnailLoader {
                 fileSize: fileSize,
                 maxDimension: maxDimension,
                 cacheKey: "",
-                itemID: itemID
+                itemID: itemID,
+                sourceItem: sourceItem
             )
             if let nativeImage = await extractWithSMBAVFoundation(
                 client: client,
@@ -331,12 +348,14 @@ public actor SMBVideoThumbnailLoader {
             guard !Task.isCancelled else { return nil }
             return await extractWithDirectSMBVLC(
                 server: server, password: password, share: share, path: path,
-                maxDimension: maxDimension, sampleAttempt: sampleAttempt
+                maxDimension: maxDimension, sampleAttempt: sampleAttempt,
+                itemID: itemID, sourceItem: sourceItem
             )
         }
         return await extractWithDirectSMBVLC(
             server: server, password: password, share: share, path: path,
-            maxDimension: maxDimension, sampleAttempt: sampleAttempt
+            maxDimension: maxDimension, sampleAttempt: sampleAttempt,
+            itemID: itemID, sourceItem: sourceItem
         )
     }
 

@@ -8,4 +8,5 @@ struct SMBVideoThumbnailRequest: Sendable {
     let maxDimension: CGFloat
     let cacheKey: String
     let itemID: String?
+    let sourceItem: MediaSourceItem?
 }

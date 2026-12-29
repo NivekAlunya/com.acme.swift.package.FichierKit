@@ -39,7 +39,8 @@ public actor VLCVideoThumbnailActor {
         snapshotPosition: Float = 0.10,
         timeoutSeconds: Double = 6.0,
         snapshotTimeSeconds: Double? = nil,
-        options: VLCPlaybackOptions? = nil
+        options: VLCPlaybackOptions? = nil,
+        onDurationResolved: (@Sendable (Double) -> Void)? = nil
     ) async -> UIImage? {
         #if canImport(VLCKit)
         guard !Task.isCancelled else { return nil }
@@ -51,7 +52,8 @@ public actor VLCVideoThumbnailActor {
                 snapshotPosition: snapshotPosition,
                 timeoutSeconds: timeoutSeconds,
                 snapshotTimeSeconds: snapshotTimeSeconds,
-                options: options
+                options: options,
+                onDurationResolved: onDurationResolved
             )
             return await self.runSerializedSession(url: url, config: config)
         }
@@ -90,7 +92,8 @@ public actor VLCVideoThumbnailActor {
                         maxDimension: config.maxDimension,
                         snapshotPosition: config.snapshotPosition,
                         snapshotTimeSeconds: config.snapshotTimeSeconds,
-                        options: config.options
+                        options: config.options,
+                        onDurationResolved: config.onDurationResolved
                     )
                 }
 

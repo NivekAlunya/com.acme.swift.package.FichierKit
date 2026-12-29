@@ -34,5 +34,27 @@ struct VLCVideoThumbnailSessionTests {
         let result = await task.value
         #expect(result == nil)
     }
+
+    @Test("cancel() clears onDurationResolved callback without invoking it")
+    @MainActor
+    func cancelClearsDurationCallback() async {
+        let actor = VLCVideoThumbnailActor()
+        let session = VLCVideoThumbnailSession(sessionID: UUID(), owner: actor)
+        let recorder = FlagRecorder()
+
+        session.start(
+            with: URL(fileURLWithPath: "/tmp/nonexistent_vlc_duration.mkv"),
+            maxDimension: 200,
+            snapshotPosition: 0.1,
+            onDurationResolved: { _ in
+                Task { await recorder.mark() }
+            }
+        )
+        session.cancel()
+
+        // Allow any accidental dispatched task a moment to run.
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await recorder.wasCalled == false)
+    }
     #endif
 }
