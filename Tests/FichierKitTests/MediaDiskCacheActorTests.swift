@@ -84,4 +84,96 @@ struct MediaDiskCacheActorTests {
         #expect(FileManager.default.fileExists(atPath: jpegDir.path))
         #expect(await actor.readData(from: fileInsideJPEGDir) == Data([0x05]))
     }
+
+    @Test("calculateTotalSize(in:) sums only regular non-hidden files across directories")
+    func calculateTotalSizeSkipsHiddenFilesAndDirectories() async throws {
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let actor = MediaDiskCacheActor()
+        try await actor.writeData(Data(repeating: 0x01, count: 10), to: dirA.appendingPathComponent("a.bin"))
+        try await actor.writeData(Data(repeating: 0x02, count: 25), to: dirA.appendingPathComponent("nested/b.bin"))
+        try await actor.writeData(Data(repeating: 0x03, count: 100), to: dirA.appendingPathComponent(".hidden"))
+        try await actor.writeData(Data(repeating: 0x04, count: 15), to: dirB.appendingPathComponent("c.bin"))
+
+        let total = await actor.calculateTotalSize(in: [dirA, dirB])
+        #expect(total == 50)
+    }
+
+    @Test("evictFilesIfNeeded removes only unprotected stale .part files even under limitBytes")
+    func evictFilesIfNeededCleansStalePartFiles() async throws {
+        let tempDir = try makeTempDir()
+        let symlinkDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MediaDiskCacheActorLink-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: tempDir)
+        defer {
+            try? FileManager.default.removeItem(at: symlinkDir)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let actor = MediaDiskCacheActor()
+        let stalePart = tempDir.appendingPathComponent("stale.part")
+        let freshPart = tempDir.appendingPathComponent("fresh.part")
+        let protectedStalePart = tempDir.appendingPathComponent("active.part")
+        let protectedStalePartViaSymlink = symlinkDir.appendingPathComponent("active.part")
+
+        try await actor.writeData(Data(repeating: 0xAA, count: 8), to: stalePart)
+        try await actor.writeData(Data(repeating: 0xBB, count: 8), to: freshPart)
+        try await actor.writeData(Data(repeating: 0xCC, count: 8), to: protectedStalePart)
+
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: stalePart.path)
+        try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: protectedStalePart.path)
+
+        await actor.evictFilesIfNeeded(
+            in: tempDir,
+            limitBytes: 1_000_000,
+            keeping: [protectedStalePartViaSymlink]
+        )
+
+        #expect(await actor.readData(from: stalePart) == nil)
+        #expect(await actor.readData(from: freshPart) == Data(repeating: 0xBB, count: 8))
+        #expect(await actor.readData(from: protectedStalePart) == Data(repeating: 0xCC, count: 8))
+    }
+
+    @Test("evictFilesIfNeeded and clearDirectories honor symlinked protected URLs")
+    func symlinkedProtectedURLsSurviveEvictionAndClear() async throws {
+        let tempDir = try makeTempDir()
+        let symlinkDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MediaDiskCacheActorLink-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: tempDir)
+        defer {
+            try? FileManager.default.removeItem(at: symlinkDir)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let actor = MediaDiskCacheActor()
+        let protectedFile = tempDir.appendingPathComponent("keep.mp4")
+        let protectedViaSymlink = symlinkDir.appendingPathComponent("keep.mp4")
+        let evictableFile = tempDir.appendingPathComponent("drop.mp4")
+        let otherFile = tempDir.appendingPathComponent("drop2.mp4")
+
+        try await actor.writeData(Data(repeating: 0x11, count: 16), to: protectedFile)
+        try await actor.writeData(Data(repeating: 0x22, count: 16), to: evictableFile)
+        try await actor.writeData(Data(repeating: 0x33, count: 16), to: otherFile)
+
+        let older = Date().addingTimeInterval(-100)
+        try FileManager.default.setAttributes([.modificationDate: older], ofItemAtPath: protectedFile.path)
+        try FileManager.default.setAttributes([.modificationDate: older.addingTimeInterval(10)], ofItemAtPath: evictableFile.path)
+
+        await actor.evictFilesIfNeeded(in: tempDir, limitBytes: 32, keeping: [protectedViaSymlink])
+
+        #expect(await actor.readData(from: protectedFile) == Data(repeating: 0x11, count: 16))
+        #expect(await actor.readData(from: evictableFile) == nil)
+        #expect(await actor.readData(from: otherFile) == Data(repeating: 0x33, count: 16))
+
+        await actor.clearDirectories([tempDir], protectedURLs: [protectedViaSymlink])
+
+        #expect(await actor.readData(from: protectedFile) == Data(repeating: 0x11, count: 16))
+        #expect(await actor.readData(from: otherFile) == nil)
+    }
 }
